@@ -1,0 +1,826 @@
+# Vasl Media Management Console - REST API Inventory
+# File: api.txt
+# Purpose: Canonical reference of every REST API used by this codebase.
+#          Feed this file back to the agent when requesting API-related changes.
+#
+# HOW TO USE THIS FILE FOR FUTURE CHANGES
+# - Each entry has a stable ID (API-xxx). Reference IDs in requests (e.g. "change API-014 to ...").
+# - "Used in" points to the exact source file(s) and UI/context where the call is made.
+# - "Path pattern" is the exact path template passed to the client (see CLIENT section).
+# - "Notes" capture payload shape, query params, response fields used, and special behavior.
+# - If you add/remove/modify an API call in code, update this file in the same change.
+#
+# SCOPE / ACCURACY NOTES
+# - Scanned source: src/ (console app). packages/starter/ is archived and NOT used by console.
+# - Search performed for: api(...), fetch(...), appRequest(...), /api/v1 usage.
+# - Only src/lib/api.ts calls fetch() directly. All other HTTP calls go through api().
+# - No other HTTP clients (XMLHttpRequest/axios/etc.) found in src/.
+# - Generated: 2026-12-10
+
+=== CLIENT / GLOBAL BEHAVIOR ===
+ID: CLIENT-001
+Name: REST client wrapper
+Used in: src/lib/api.ts (api, ApiError, parseBody, handleAuthExpiry)
+Base URL: /api/v1${path}
+Method: any (caller-specified via RequestInit)
+Headers:
+  - Content-Type: application/json (auto-set when body is present, body is not FormData, and header not already set)
+Credentials: include (cookies/session)
+Body: passed through as-is (JSON string or FormData)
+Response parsing:
+  - Reads response.text(); empty => null
+  - Tries JSON.parse; if parse fails returns raw text
+Error handling:
+  - If !response.ok throws ApiError(status, message)
+  - message = body.message OR body.error (when body is object with either) else response.statusText else "Request failed"
+  - On 401 (except /auth/login, /auth/initial-signup, /auth/logout, /auth/session): clears cached session and redirects browser to /login/ (global session-expiry handling; no polling)
+Return: parsed body as T
+
+ID: CLIENT-002
+Name: App-scoped request path builder
+Used in: src/lib/api.ts (appRequest), consumed by src/features/console/streams-view.tsx
+Helper: appRequest(appName, endpoint) => `/request?_path=${appName}/rest/v2/${endpoint}`
+Effective full URL when passed to api(): /api/v1/request?_path=${appName}/rest/v2/${endpoint}
+Purpose: Proxy/route a management API call to a specific application context on the media server.
+Notes:
+  - The inner /rest/v2 segment is the application's own REST path and is intentionally unchanged; only the console API base is /api/v1.
+  - endpoint is interpolated verbatim (may include path segments and query-like "&key=value" segments as used by existing code).
+  - Callers are responsible for encoding path/query pieces (encodeURIComponent used for user values).
+
+ID: CLIENT-003
+Name: Media origin resolver (non-REST helper, used for player/embed URLs)
+Used in: src/lib/api.ts (mediaOrigin), src/features/console/streams-view.tsx
+Behavior:
+  - Browser-only; returns '' on server.
+  - If current port is 5080, 5443, or empty => window.location.origin
+  - Otherwise maps to media server origin on same hostname: http://<host>:5080 or https://<host>:5443 based on current protocol.
+Purpose: Build iframe/play/download URLs against the media server (not /rest/v2 API calls).
+
+=== AUTH / SESSION ===
+# Auth model (updated): first-signup gate + explicit login/signup/logout.
+# - No polling "am I logged in?" endpoint. UI calls GET /auth/session once on boot/shell mount.
+# - The login page also calls GET /auth/first-signup to decide between first-run signup and normal login.
+# - Session authority is the server session cookie (HttpOnly/Secure/SameSite set by server).
+# - Client keeps only a non-authoritative UI cache in localStorage (vasl.email, vasl.access) for
+#   rendering; it is refreshed from /auth/session and cleared on 401/logout.
+# - Initial signup (POST /auth/initial-signup) and login (POST /auth/login) return user.apps;
+#   the UI cache derives access keys from that list.
+# - Login no longer does a separate blocked-user preflight; server returns 400/401/500 as appropriate.
+# - Legacy endpoints removed from console: /first-login-status, /users/{email}/blocked,
+#   /users/authenticate, /authentication-status, DELETE /users/logout, POST /users/initial.
+# - Global 401 handler in src/lib/api.ts redirects to /login/ (except auth bootstrap/initial-signup/login/logout calls).
+
+API-001
+Method: GET
+Path pattern: /auth/session
+Full URL: /api/v1/auth/session
+Used in:
+  - src/features/console/shell.tsx (bootstrap on mount; single source of truth for protected shell)
+  - src/features/console/login-view.tsx (mount; redirects if already authenticated, otherwise uses API-006 to choose signup/login)
+  - src/app/page.tsx (root route; decides /dashboard vs /applications vs /login)
+Purpose: Bootstrap current session state (who am I, what access?).
+Request: none (cookie session).
+Response shape expected (flexible, normalized by sessionFromPayload in src/lib/session.ts):
+  - { authenticated: false }
+  - { authenticated: true, user?: { email, apps }, email?, access?: AccessMap|legacy-string, scope?: ..., message?: ... }
+Response fields used:
+  - authenticated (boolean)
+  - user.email / email
+  - user.apps (derived access keys via accessFromApps)
+  - access (preferred when non-empty) OR scope/message (legacy-compatible parsing via normalizeAccess/parseAccessMessage)
+UI behavior:
+  - If authenticated: cache session (email+access) in localStorage and route to dashboard/app.
+  - If not authenticated: clear cached session and route to /login/.
+  - No periodic polling; subsequent expiry is handled by 401/403 from normal API calls.
+Errors:
+  - shell/login/root treat 401/403 as signed-out and redirect to /login/.
+
+API-002
+Method: POST
+Path pattern: /auth/initial-signup
+Full URL: /api/v1/auth/initial-signup
+Used in: src/features/console/login-view.tsx (submit when API-006 reports first_signup=true)
+Purpose: Register the first user account and establish a server session cookie (initial setup).
+Request body (JSON): { email: string, password: string, first_name: string, last_name: string }
+  - password is sent as entered (8-72 characters per API docs; no client-side hash).
+  - first_name/last_name are trimmed; both 2-50 characters.
+  - No apps parameter for initial signup; the server assigns the initial account's access.
+Response: { message: "Signup successful", user: { id, email, firstName, lastName, apps } }, plus an HttpOnly session_id cookie.
+  - Sets cookie session_id (HttpOnly, SameSite=Lax, 7-day TTL).
+UI follow-up: derives the UI session from user.apps, caches it, shows success toast, routes to dashboard/app.
+Errors:
+  - 400 with { message: "Validation failed", errors: {...} } for invalid details.
+  - 400 with { error: "Initial signup is no longer available..." } when an account already exists; the UI switches to login mode.
+
+API-006
+Method: GET
+Path pattern: /auth/first-signup
+Full URL: /api/v1/auth/first-signup
+Used in: src/features/console/login-view.tsx (mount, after the /auth/session check)
+Purpose: Decide whether the login page renders first-run signup or the normal sign-in form.
+Request: none
+Response: { first_signup: boolean } (true when no user accounts exist).
+UI behavior:
+  - true => render the signup form (POST /auth/initial-signup, API-002).
+  - false => render the login form (POST /auth/login, API-003).
+  - request failure => render the login form with an error message.
+
+API-003
+Method: POST
+Path pattern: /auth/login
+Full URL: /api/v1/auth/login
+Used in: src/features/console/login-view.tsx (submit, normal login when API-006 reports first_signup=false)
+Purpose: Authenticate operator and establish a server session cookie.
+Request body (JSON): { email: string, password: string }
+  - password is sent as entered (no client-side hash).
+Response shape expected: { message, user: { id, email, firstName, lastName, apps } }, plus an HttpOnly session_id cookie.
+  - Sets cookie session_id (HttpOnly, SameSite=Lax, 7-day TTL).
+  - sessionFromPayload() derives access keys from user.apps (also still normalizes access/scope/message for API-001).
+Errors mapped in UI (src/features/console/login-view.tsx):
+  - 400 => API error message ("invalid credentials" / "Invalid request")
+  - 401 => "Invalid email or password."
+  - 403 => "This account is blocked. Try again later or ask an administrator."
+Session side effects: writeSession(email, access) caches non-authoritative UI session (vasl.email, vasl.access).
+Navigation: system access => /dashboard/ ; otherwise /applications/?name=<first non-system app>.
+
+API-004
+Method: POST
+Path pattern: /auth/logout
+Full URL: /api/v1/auth/logout
+Used in: src/features/console/shell.tsx (logout button)
+Purpose: End server-side session / clear session cookie.
+Request: none
+Response: { message: "Logout successful" } (ignored).
+Errors: ignored (UI still clears local cached session and redirects to /login/ with "Signed out" toast).
+
+API-005
+Method: POST
+Path pattern: /users/password
+Full URL: /api/v1/users/password
+Used in: src/features/console/password-view.tsx (change password form submit)
+Purpose: Change the current user's password.
+Request body (JSON): { email: string, password: string(md5 current), newPassword: string(md5 new) }
+  - email from local session cache (readSession().email).
+  - both passwords MD5-hashed.
+Response used: { success?: boolean } (checked via act(..., { flag: true }) which requires result.success === true)
+UI behavior: validates new password length >= 7 and confirmation match client-side before call; on success clears fields.
+Note: endpoint kept as-is (not renamed) to minimize backend surface change; still authenticated via session cookie.
+
+=== DASHBOARD / SERVER STATUS ===
+API-008
+Method: GET
+Path pattern: /system-resources
+Full URL: /api/v1/system-resources
+Used in: src/features/console/dashboard-view.tsx (loadAll, on mount + every 8s + Refresh button)
+Purpose: Fetch server resource/health metrics.
+Request: none
+Response fields used (all optional):
+  - cpuUsage.systemCPULoad, cpuUsage.processCPULoad
+  - totalLiveStreamSize
+  - dbAverageQueryTimeMs
+  - systemMemoryInfo.{totalMemory,inUseMemory,availableMemory}
+  - fileSystemInfo.{inUseSpace,totalSpace}
+  - jvmMemoryUsage.{inUseMemory,maxMemory}
+  - gpuUsageInfo[].{gpuUtilization,name}
+  - version (fallback field; version also fetched separately)
+
+API-009
+Method: GET
+Path pattern: /applications-info
+Full URL: /api/v1/applications-info
+Used in: src/features/console/dashboard-view.tsx (loadAll)
+Purpose: Fetch per-application stats for dashboard table.
+Request: none
+Response used: unknown parsed via rowsOf() (supports array or object with dataRows/list/applications/nodes/userList/users).
+Row fields used: name|appName, liveStreamCount|liveStreams, vodCount, storage.
+
+API-010
+Method: GET
+Path pattern: /version
+Full URL: /api/v1/version
+Used in: src/features/console/dashboard-view.tsx (loadAll)
+Purpose: Fetch server version for dashboard "Build" metric.
+Request: none
+Response fields used: versionName or version (stringified).
+Errors: caught and defaulted to {}.
+
+API-011
+Method: GET
+Path pattern: /last-licence-status
+Full URL: /api/v1/last-licence-status
+Used in: src/features/console/dashboard-view.tsx (loadAll); src/features/console/settings-view.tsx (load)
+Purpose: Fetch current license status/details.
+Request: none
+Response fields used:
+  - dashboard: endDate, type, status
+  - settings: licenceId, endDate, owner, status, type, hourUsed (and generic object display)
+Errors: caught and defaulted to {}.
+
+API-012
+Method: GET
+Path pattern: /shutdown-proper-status?appNames={namesCsv}
+Full URL: /api/v1/shutdown-proper-status?appNames={encodeURIComponent(namesCsv)}
+Used in: src/features/console/dashboard-view.tsx (loadAll, after apps loaded)
+Purpose: Check whether last shutdown was clean for known applications.
+Request: query param appNames = comma-separated app names (URL-encoded as a single value).
+Response used: { success?: boolean } -> if success === false, shows "Unclean shutdown" warning.
+Errors: caught and defaulted to { success: true }.
+
+API-013
+Method: GET
+Path pattern: /shutdown-properly?appNames={namesCsv}
+Full URL: /api/v1/shutdown-properly?appNames={encodeURIComponent(namesCsv)}
+Used in: src/features/console/dashboard-view.tsx ("Mark resolved" action on unclean shutdown notice)
+Purpose: Mark shutdown as properly completed for the listed apps.
+Request: query param appNames = comma-separated app names.
+Response: checked by act() generic success handling (no flag); toast "Shutdown marked as clean." on success.
+UI follow-up: hides warning on success.
+
+=== APPLICATIONS (GLOBAL) ===
+API-014
+Method: GET
+Path pattern: /applications
+Full URL: /api/v1/applications
+Used in:
+  - src/features/console/applications-view.tsx (load on mount; reload after create/delete)
+  - src/features/console/settings-view.tsx (load, to populate user app-access list)
+Purpose: List application names.
+Request: none
+Response used: parsed via namesOf() (supports string array, {applications: []}, or row objects with name/appName).
+Errors: settings view catches and defaults to [].
+
+API-015
+Method: POST
+Path pattern: /applications/{appName}
+Full URL: /api/v1/applications/{encodeURIComponent(appName)}
+Used in: src/features/console/applications-view.tsx (createApp, when no WAR file selected)
+Purpose: Create a blank application.
+Request: path param appName; empty JSON/object body '{}' sent.
+Response: checked by act() (assertOk rejects if body.success === false with message).
+UI follow-up: reloads app list, navigates to /applications/?name=<created>.
+
+API-016
+Method: PUT
+Path pattern: /applications/{appName}
+Full URL: /api/v1/applications/{encodeURIComponent(appName)}
+Used in: src/features/console/applications-view.tsx (createApp, when WAR file selected)
+Purpose: Install/upload an application WAR.
+Request: path param appName; multipart FormData body with field `file` = selected .war File.
+  - Content-Type is NOT auto-set by client for FormData (browser sets boundary).
+Response: checked by act()/assertOk.
+UI follow-up: reloads app list, navigates to created app.
+
+API-017
+Method: DELETE
+Path pattern: /applications/{appName}
+Full URL: /api/v1/applications/{encodeURIComponent(appName)}
+Used in: src/features/console/applications-view.tsx (remove app action)
+Purpose: Delete an application.
+Request: path param appName.
+Response: checked by act()/assertOk.
+UI follow-up: optimistic remove from local list, navigates to /applications/ if deleted current app, then reloads.
+
+API-018
+Method: GET
+Path pattern: /applications/settings/{appName}
+Full URL: /api/v1/applications/settings/{appName}
+Used in: src/features/console/streams-view.tsx (refresh; app settings load)
+Purpose: Load application settings for the selected app.
+Request: path param appName.
+Response used: Record<string, unknown> settings object; stored when valid record.
+  - Also used to determine token requirements (playTokenControlEnabled, enableTimeTokenForPlay, playJwtControlEnabled).
+Errors: caught and defaulted to null (settings tab shows loading/empty state).
+
+API-019
+Method: POST
+Path pattern: /applications/settings/{appName}
+Full URL: /api/v1/applications/settings/{appName}
+Used in: src/features/console/streams-view.tsx (Settings tab save)
+Purpose: Save application settings.
+Request body (JSON): full settings object (draft) as Record<string, unknown>.
+Response: checked via assertOk(..., 'Settings were not saved.').
+UI follow-up: local settings state updated on success.
+
+=== CLUSTER ===
+API-020
+Method: GET
+Path pattern: /cluster-mode-status
+Full URL: /api/v1/cluster-mode-status
+Used in: src/features/console/shell.tsx (on mount, for system-access users)
+Purpose: Determine whether cluster mode is enabled so Cluster nav item can be shown.
+Request: none
+Response used: { success?: boolean } -> cluster = Boolean(data?.success)
+Errors: caught and sets cluster=false.
+Note: skipped in hosted preview mode (isHostedPreview()).
+
+API-021
+Method: GET
+Path pattern: /cluster/node-count
+Full URL: /api/v1/cluster/node-count
+Used in: src/features/console/cluster-view.tsx (load)
+Purpose: Get number of cluster nodes.
+Request: none
+Response used: { count?: number; success?: number | boolean }
+  - prefers numeric count; falls back to Number(success) or null.
+
+API-022
+Method: GET
+Path pattern: /cluster/nodes/{offset}/{size}
+Full URL: /api/v1/cluster/nodes/0/50
+Used in: src/features/console/cluster-view.tsx (load)
+Purpose: List cluster nodes.
+Request: path params offset=0, size=50 (hardcoded).
+Response used: parsed via rowsOf().
+Row fields used: id, ip, address (display/fallback).
+
+API-023
+Method: DELETE
+Path pattern: /cluster/node/{nodeId}
+Full URL: /api/v1/cluster/node/{encodeURIComponent(String(node.id))}
+Used in: src/features/console/cluster-view.tsx (Remove node button)
+Purpose: Remove a node from cluster.
+Request: path param nodeId (URL-encoded).
+Response: checked by act()/assertOk.
+UI follow-up: reloads cluster list on success.
+
+=== SERVER SETTINGS / LICENSE / SSL ===
+API-024
+Method: GET
+Path pattern: /server-settings
+Full URL: /api/v1/server-settings
+Used in: src/features/console/settings-view.tsx (load)
+Purpose: Load server settings.
+Request: none
+Response used: Record<string, unknown>; stored as settings; licenceKey extracted for license tab.
+Errors: surfaced as "Settings could not be loaded."
+
+API-025
+Method: POST
+Path pattern: /server-settings
+Full URL: /api/v1/server-settings
+Used in: src/features/console/settings-view.tsx
+  - General tab save (merges edited values into existing settings, preserves licenceKey)
+  - License tab save (updates licenceKey, then validates license via API-027)
+Purpose: Persist server settings.
+Request body (JSON): full merged settings object.
+Response: checked via assertOk(...).
+
+API-026
+Method: GET
+Path pattern: /ssl-settings/
+Full URL: /api/v1/ssl-settings/
+Used in: src/features/console/settings-view.tsx (load)
+Purpose: Load current SSL/TLS settings.
+Request: none
+Response fields used: domain, type (defaults to CUSTOM_DOMAIN when missing).
+Errors: caught and defaulted to {}.
+
+API-027
+Method: POST
+Path pattern: /ssl-settings?domain={domain}&type={type}
+Full URL: /api/v1/ssl-settings?domain={encodeURIComponent(ssl.domain)}&type={encodeURIComponent(ssl.type)}
+Used in: src/features/console/settings-view.tsx (TLS tab form submit)
+Purpose: Save/upload SSL/TLS configuration.
+Request:
+  - query params: domain, type (CUSTOM_DOMAIN | VASL_SUBDOMAIN | CUSTOM_CERTIFICATE | NO_SSL)
+  - body: FormData from form (includes `file` input, multiple files allowed)
+Response: checked by act()/assertOk.
+
+API-028
+Method: GET
+Path pattern: /licence-status/?key={licenceKey}
+Full URL: /api/v1/licence-status/?key={encodeURIComponent(licenceKey)}
+Used in: src/features/console/settings-view.tsx (License tab save, after POST /server-settings)
+Purpose: Validate/save-check license status for the given key.
+Request: query param key = trimmed licenceKey.
+Response used: Record<string, unknown> license status; stored in state and passed to describeLicence().
+UI follow-up: shows toast error if resulting status is not "Valid".
+
+=== USER MANAGEMENT (SERVER SCOPE) ===
+API-029
+Method: GET
+Path pattern: /user-list
+Full URL: /api/v1/user-list
+Used in: src/features/console/settings-view.tsx (load)
+Purpose: List users/accounts for the Users settings tab.
+Request: none
+Response used: parsed via rowsOf().
+Row fields used: email, fullName, firstName, lastName, userType, appNameUserType (roles map).
+Errors: caught and defaulted to [].
+
+API-030
+Method: POST
+Path pattern: /users
+Full URL: /api/v1/users
+Used in: src/features/console/settings-view.tsx (New/Edit account form, create branch when not editing)
+Purpose: Create a user.
+Request body (JSON):
+  - email: string
+  - firstName: string
+  - lastName: string
+  - userType: 'ADMIN' | 'BASIC' | 'READ_ONLY'
+  - password: md5-hash (required on create)
+  - scope: 'system' (when fullAccess is true)
+  - appNameUserType: { [appName]: role } (when fullAccess is false; selected apps only)
+Notes: password is MD5-hashed via hashPassword().
+Response: checked by act()/assertOk.
+
+API-031
+Method: PUT
+Path pattern: /users
+Full URL: /api/v1/users
+Used in: src/features/console/settings-view.tsx (New/Edit account form, edit branch)
+Purpose: Update an existing user.
+Request body (JSON):
+  - email: string (editing email; field disabled in UI)
+  - firstName, lastName, userType
+  - newPassword: md5-hash (only included if password field provided)
+  - scope: 'system' OR appNameUserType: { [appName]: role }
+Notes: no plain password field on update; uses newPassword key.
+Response: checked by act()/assertOk.
+UI follow-up: resets form and reloads users.
+
+API-032
+Method: DELETE
+Path pattern: /users/{email}
+Full URL: /api/v1/users/{encodeURIComponent(email)}
+Used in: src/features/console/settings-view.tsx (Delete user action)
+Purpose: Delete a user account.
+Request: path param email (URL-encoded). Confirmation prompt shown before call.
+Response: checked by act()/assertOk.
+UI follow-up: clears editing state if deleted user was being edited; reloads user list.
+
+=== LOGS ===
+API-033
+Method: GET
+Path pattern: /log-file/{offset}/{size}/?logType={kind}
+Full URL: /api/v1/log-file/{offset}/{size}/?logType={kind}
+Used in: src/features/console/logs-view.tsx (polling log viewer)
+Purpose: Fetch incremental server log content.
+Request:
+  - path params: offset (starts at -1 for initial fetch, then file size/content-derived offset), size=10000 (hardcoded)
+  - query param: logType = 'server' | 'error'
+Behavior:
+  - Polls every 1 second.
+  - On first response: if offset was -1 and logFileSize > 0, sets current = logFileSize; else current += logContentSize || 0.
+  - Appends logContent to displayed text.
+Response fields used: logContent, logFileSize, logContentSize.
+Errors: individual pull errors swallowed (catch undefined); polling continues.
+
+=== SUPPORT ===
+API-034
+Method: POST
+Path pattern: /support/request
+Full URL: /api/v1/support/request
+Used in: src/features/console/support-view.tsx (support form submit)
+Purpose: Send a support request.
+Request body (JSON):
+  - name: string
+  - email: string (prefilled from session email)
+  - title: string
+  - description: string
+  - sendSystemInfo: boolean
+Response: checked by act()/assertOk.
+UI follow-up: shows success/failure message; on failure suggests emailing support@vasl.sh.
+
+=== APP-SCOPED (VIA appRequest -> /api/v1/request?_path=<app>/rest/v2/...) ===
+# The following APIs are called as api(appRequest(appName, endpoint)).
+# Effective URL shape: /api/v1/request?_path=<appName>/rest/v2/<endpoint>
+# They target the selected application's REST API through the console proxy endpoint.
+
+API-035
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/broadcasts/list/{offset}/{size}&sort_by={sort}&order_by={order}[&search={q}]
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/list/{offset}/{size}&sort_by={sort}&order_by={order}&search={q}
+Used in: src/features/console/streams-view.tsx (refresh -> listPath('broadcasts', query))
+Purpose: List live/broadcast streams for an application (paged/sorted/searched).
+Request:
+  - offset = (page-1)*size
+  - size from UI (default 20; options 20/50/100)
+  - sort_by: date|name|status (UI options)
+  - order_by: asc|desc
+  - search: optional URL-encoded trimmed query
+Response used: array/object parsed via rowsOf() into stream rows.
+Row fields used (varies by feature): streamId, name, status, type, ipAddr, username, password, streamUrl, playListItemList, currentPlayIndex, endPointList, subTrackStreamIds, mp4Enabled, webMEnabled, webRTCViewerCount, hlsViewerCount, dashViewerCount, rtmpViewerCount, speed, plannedStartDate, plannedEndDate, etc.
+
+API-036
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/broadcasts/count[/{search}]
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/count or /broadcasts/count/{encodeURIComponent(search)}
+Used in: src/features/console/streams-view.tsx (refresh)
+Purpose: Get total broadcast count (overall or filtered by search).
+Request: optional path segment search (URL-encoded) when query is non-empty.
+Response used: number-like value parsed by countOf() (supports number, numeric string, {number}).
+Errors: caught and defaulted to null.
+
+API-037
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/vods/list/{offset}/{size}&sort_by={sort}&order_by={order}[&search={q}]
+Full URL: /api/v1/request?_path={appName}/rest/v2/vods/list/{offset}/{size}&sort_by={sort}&order_by={order}&search={q}
+Used in: src/features/console/streams-view.tsx (refresh -> listPath('vods', vodQuery))
+Purpose: List VoD/recordings for an application.
+Request: same paging/sort/search pattern as broadcasts list.
+Response used: rowsOf() into VoD rows.
+Row fields used: vodId, streamId, vodName, filePath, type, creationDate, fileSize.
+
+API-038
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/vods/count[/{search}]
+Full URL: /api/v1/request?_path={appName}/rest/v2/vods/count or /vods/count/{encodeURIComponent(search)}
+Used in: src/features/console/streams-view.tsx (refresh)
+Purpose: Get total VoD count (overall or filtered).
+Request: optional search path segment.
+Response used: countOf().
+Errors: caught and defaulted to null.
+
+API-039
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/broadcasts/social-endpoints/0/20
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/social-endpoints/0/20
+Used in: src/features/console/streams-view.tsx (refresh, Social tab data)
+Purpose: List connected social endpoints for the app.
+Request: fixed offset=0, size=20.
+Response used: rowsOf().
+Row fields used: endpointServiceId, id, name, type.
+Errors: caught and defaulted to [].
+
+API-040
+Method: POST
+Path pattern: /request?_path={app}/rest/v2/broadcasts/create&autoStart={bool}&socialNetworks={csv}
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/create&autoStart={autoStart}&socialNetworks={encodeURIComponent(networks)}
+Used in: src/features/console/streams-view.tsx (createStream form)
+Purpose: Create a new broadcast/stream source/playlist/IP camera.
+Request:
+  - query-like params in endpoint string: autoStart=true when type is ipCamera or streamSource, else false; socialNetworks URL-encoded (comma-separated string from input).
+  - body (JSON): { name, streamId?, type, ...type-specific fields }
+    - ipCamera: ipAddr, username, password
+    - streamSource: streamUrl
+    - playlist: playListItemList=[{streamUrl,type:'VoD'}], playlistLoopEnabled=true
+Response: checked by act()/assertOk.
+UI follow-up: closes create form, resets form, refreshes list.
+
+API-041
+Method: PUT
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{streamId}&socialNetworks={csv}
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{editForm.streamId}&socialNetworks={encodeURIComponent(networks)}
+Used in: src/features/console/streams-view.tsx (saveEdit)
+Purpose: Update an existing broadcast/stream.
+Request:
+  - path/query-like: streamId in path segment; socialNetworks URL-encoded.
+  - body (JSON): existing row merged with edited fields (name, streamId, type, plus type-specific fields). For ipCamera password only included when provided. For playlist builds playListItemList from textarea lines.
+Response: checked by act()/assertOk.
+UI follow-up: closes editor and refreshes.
+
+API-042
+Method: DELETE
+Path pattern: /request?_path={app}/rest/v2/{kind}/&ids={id1,id2,...}
+Full URL: /api/v1/request?_path={appName}/rest/v2/{kind}/&ids={ids.map(encodeURIComponent).join(',')}
+Used in: src/features/console/streams-view.tsx (removeSelected; used for broadcasts and vods bulk/single delete)
+Purpose: Delete one or more broadcasts or VoDs.
+Request:
+  - kind: 'broadcasts' | 'vods'
+  - ids query param: comma-joined URL-encoded IDs
+  - confirmation prompt before call.
+Response: checked by act()/assertOk.
+UI follow-up: clears selection for the relevant tab and refreshes.
+
+API-043
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{id}/token&expireDate={ms}&type=play
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{id}/token&expireDate={Date.now()+3600000}&type=play
+Used in: src/features/console/streams-view.tsx (play(), when token required and playJwtControlEnabled is false)
+Purpose: Issue a play token for a stream/VoD.
+Request: path id; query-like expireDate (now+1h ms), type=play.
+Response used: token extracted via tokenId() (supports string, {token,tokenId,id,data.token}).
+Errors: shown as "A play token could not be issued."
+
+API-044
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{id}/jwt-token&expireDate={ms}&type=play
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{id}/jwt-token&expireDate={Date.now()+3600000}&type=play
+Used in: src/features/console/streams-view.tsx (play(), when playJwtControlEnabled is true)
+Purpose: Issue a play JWT/token for a stream/VoD.
+Request/response handling: same as API-043.
+
+API-045
+Method: POST
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{id}/start
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{id}/start
+Used in: src/features/console/streams-view.tsx (live table row Start/Stop button, start branch)
+Purpose: Start a broadcast/stream source.
+Request: empty JSON body '{}'.
+Response: checked by act()/assertOk.
+UI follow-up: refreshes on success.
+
+API-046
+Method: POST
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{id}/stop
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{id}/stop
+Used in: src/features/console/streams-view.tsx (live table row Start/Stop button, stop branch)
+Purpose: Stop a broadcast/stream source.
+Request: empty JSON body '{}'.
+Response: checked by act()/assertOk.
+UI follow-up: refreshes on success.
+
+API-047
+Method: PUT
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{id}/recording/{enable}&recordType=mp4
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{id}/recording/{!row.mp4Enabled}&recordType=mp4
+Used in: src/features/console/streams-view.tsx (stream actions menu)
+Purpose: Toggle MP4 recording for a broadcast.
+Request: path includes boolean segment (true to start, false to stop based on current row.mp4Enabled); query-like recordType=mp4.
+Response: checked by act()/assertOk.
+UI follow-up: refreshes on success.
+
+API-048
+Method: PUT
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{id}/recording/{enable}&recordType=webm
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{id}/recording/{!row.webMEnabled}&recordType=webm
+Used in: src/features/console/streams-view.tsx (stream actions menu)
+Purpose: Toggle WebM recording for a broadcast.
+Request: boolean segment + recordType=webm.
+Response: checked by act()/assertOk.
+
+API-049
+Method: GET (dynamic via show())
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{id}/broadcast-statistics
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{id}/broadcast-statistics
+Used in: src/features/console/streams-view.tsx (stream actions menu -> "Statistics")
+Purpose: Fetch broadcast statistics.
+Request: none.
+Response: displayed as JSON in a detail panel.
+
+API-050
+Method: GET (dynamic via show())
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{id}/webrtc-client-stats/0/20
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{id}/webrtc-client-stats/0/20
+Used in: src/features/console/streams-view.tsx (stream actions menu -> "WebRTC clients")
+Purpose: Fetch WebRTC client stats for a broadcast.
+Request: fixed offset=0, size=20.
+Response: displayed as JSON/table in detail panel.
+
+API-051
+Method: GET (dynamic via show())
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{id}/detections/0/20
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{id}/detections/0/20
+Used in: src/features/console/streams-view.tsx (stream actions menu -> "Detections")
+Purpose: Fetch detection records for a broadcast.
+Request: fixed offset=0, size=20.
+Response: displayed in detail panel.
+
+API-052
+Method: GET (dynamic via show())
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{ipAddrOrId}/ip-camera-error
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{row.ipAddr || id}/ip-camera-error
+Used in: src/features/console/streams-view.tsx (IP camera submenu -> "Error")
+Purpose: Fetch IP camera error info.
+Request: uses row.ipAddr if present, else stream id.
+Response: displayed in detail panel.
+
+API-053
+Method: POST
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{id}/ip-camera/move-{direction}
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{id}/ip-camera/move-{direction}
+Used in: src/features/console/streams-view.tsx (IP camera submenu: left/right/up/down)
+Purpose: Move a PTZ/IP camera.
+Request: direction in path (left|right|up|down); empty JSON body '{}'.
+Response: checked by act()/assertOk.
+
+API-054
+Method: POST
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{streamId}/endpoint
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{editForm.streamId}/endpoint
+Used in: src/features/console/streams-view.tsx (Edit stream panel, "Add endpoint")
+Purpose: Add a restream endpoint to a broadcast.
+Request body (JSON): { endpointUrl: string } (e.g. rtmp://...)
+Response: checked by act()/assertOk.
+UI follow-up: clears input, refetches broadcast (API-055), updates editor, refreshes list.
+
+API-055
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{streamId}
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{editForm.streamId}
+Used in: src/features/console/streams-view.tsx (after add/remove restream endpoint)
+Purpose: Refetch a single broadcast to refresh endpoint list in editor.
+Request: none.
+Response used: broadcast row record; passed to openEdit().
+
+API-056
+Method: DELETE
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{streamId}/endpoint&endpointServiceId={serviceId}
+  OR /request?_path={app}/rest/v2/broadcasts/{streamId}/endpoint&endpointUrl={url}
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{editForm.streamId}/endpoint&{query}
+Used in: src/features/console/streams-view.tsx (Edit stream panel, endpoint remove button)
+Purpose: Remove a restream endpoint from a broadcast.
+Request:
+  - prefers endpointServiceId when present, else endpointUrl
+  - selected value is URL-encoded
+Response: checked by act()/assertOk.
+UI follow-up: refetches broadcast (API-055) and refreshes list.
+
+API-057
+Method: POST
+Path pattern: /request?_path={app}/rest/v2/vods/create&name={fileName}
+Full URL: /api/v1/request?_path={appName}/rest/v2/vods/create&name={encodeURIComponent(file.name)}
+Used in: src/features/console/streams-view.tsx (VoD tab upload input)
+Purpose: Upload/create a VoD file.
+Request:
+  - query-like name param = URL-encoded file name
+  - body: FormData with field `file`
+Response: checked by act()/assertOk.
+UI follow-up: refreshes list on success.
+
+API-058
+Method: POST
+Path pattern: /request?_path={app}/rest/v2/broadcasts/social-networks/{network}
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/social-networks/{socialForm.network}
+Used in: src/features/console/streams-view.tsx (Social tab "Start device authorization")
+Purpose: Start social network device authorization flow.
+Request: path network = facebook|youtube|periscope (UI select); empty JSON body '{}'.
+Response: shown in detail panel (device auth payload).
+
+API-059
+Method: DELETE
+Path pattern: /request?_path={app}/rest/v2/broadcasts/social-networks/{endpointId}
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/social-networks/{id}
+Used in: src/features/console/streams-view.tsx (Social tab endpoint "Revoke")
+Purpose: Revoke/delete a connected social endpoint.
+Request: path endpoint/service id.
+Response: checked by act()/assertOk.
+UI follow-up: refreshes.
+
+API-060
+Method: GET (dynamic via show())
+Path pattern: /request?_path={app}/rest/v2/broadcasts/social-networks-channel-lists/{serviceId}/{channelType}
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/social-networks-channel-lists/{socialForm.serviceId}/{socialForm.channelType}
+Used in: src/features/console/streams-view.tsx (Social tab "List channels")
+Purpose: List available channels/pages for a social endpoint.
+Request: serviceId and channelType from form inputs.
+Response: displayed in detail panel.
+
+API-061
+Method: PUT
+Path pattern: /request?_path={app}/rest/v2/broadcasts/social-networks-channels/{serviceId}/{channelType}/{channelId}
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/social-networks-channels/{serviceId}/{channelType}/{encodeURIComponent(channel)}
+Used in: src/features/console/streams-view.tsx (Social tab "Set channel")
+Purpose: Set/select a channel for a social endpoint.
+Request: path params serviceId, channelType, channelId (channel URL-encoded); empty JSON body '{}'.
+Response: checked by act()/assertOk.
+
+API-062
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{streamId}/social-endpoints/{serviceId}/live-comments/0/20
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{socialForm.streamId}/social-endpoints/{socialForm.serviceId}/live-comments/0/20
+Used in: src/features/console/streams-view.tsx (loadComments)
+Purpose: Fetch live comments for a stream's social endpoint.
+Request: fixed offset=0, size=20.
+Response used: rowsOf() into comments table.
+
+API-063
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{streamId}/social-endpoints/{serviceId}/interaction
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{socialForm.streamId}/social-endpoints/{socialForm.serviceId}/interaction
+Used in: src/features/console/streams-view.tsx (loadComments, Promise.all)
+Purpose: Fetch interaction data for a social endpoint broadcast.
+Request: none.
+Response used: shown in detail panel as `interaction`.
+Errors: caught and defaulted to null.
+
+API-064
+Method: GET
+Path pattern: /request?_path={app}/rest/v2/broadcasts/{streamId}/social-endpoints/{serviceId}/live-views-count
+Full URL: /api/v1/request?_path={appName}/rest/v2/broadcasts/{socialForm.streamId}/social-endpoints/{socialForm.serviceId}/live-views-count
+Used in: src/features/console/streams-view.tsx (loadComments, Promise.all)
+Purpose: Fetch live view count for a social endpoint broadcast.
+Request: none.
+Response used: shown in detail panel as `views`.
+Errors: caught and defaulted to null.
+
+=== NON-REST / EXTERNAL URLS (NOT /rest/v2 API CALLS, BUT RELEVANT) ===
+NONAPI-001
+Type: iframe/player URL
+Pattern: {origin}/{app}/play.html?{id|name}={value}&playOrder={webrtc|hls|vod}[&token={token}]
+Used in: src/features/console/streams-view.tsx (playerSrc)
+Purpose: Embedded player for live/VoD playback.
+
+NONAPI-002
+Type: iframe/player URL
+Pattern: {origin}/multitrack-play.html?id={id}&app={app}[&token={token}]
+Used in: src/features/console/streams-view.tsx (playerSrc when multitrack)
+Purpose: Embedded multitrack player.
+
+NONAPI-003
+Type: media file URL
+Pattern: {origin}/{app}/{filePath}
+Used in: src/features/console/streams-view.tsx (VoD "Copy URL"/"Download")
+Purpose: Direct VoD file access/download.
+
+NONAPI-004
+Type: display/copy text (not fetched by app)
+Pattern: rtmp://{window.location.hostname}/{app}/{streamId}
+Used in: src/features/console/streams-view.tsx ("Copy RTMP")
+
+NONAPI-005
+Type: embed snippet (not fetched by app)
+Pattern: <iframe ... src="{origin}/{app}/play.html?id={id}" ...>
+Used in: src/features/console/streams-view.tsx ("Copy embed")

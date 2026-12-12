@@ -1,3 +1,5 @@
+import { clearSession } from './session';
+
 export class ApiError extends Error {
   status: number;
 
@@ -19,34 +21,52 @@ async function parseBody(response: Response): Promise<Json> {
   }
 }
 
+function handleAuthExpiry(path: string, status: number) {
+  if (typeof window === 'undefined' || status !== 401) return;
+  if (
+    path === '/auth/login' ||
+    path === '/auth/logout' ||
+    path === '/auth/initial-signup' ||
+    path === '/auth/session'
+  )
+    return;
+  clearSession();
+  if (window.location.pathname !== '/login/') window.location.replace('/login/');
+}
+
 export async function api<T = Json>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetch(`/rest/v2${path}`, {
+  const response = await fetch(`/api/v1${path}`, {
     ...init,
     headers,
     credentials: 'include'
   });
   const body = await parseBody(response);
   if (!response.ok) {
-    const message =
-      body && typeof body === 'object' && !Array.isArray(body) && 'message' in body
-        ? String((body as { message?: unknown }).message)
-        : response.statusText;
-    throw new ApiError(response.status, message || 'Request failed');
+    handleAuthExpiry(path, response.status);
+    const record =
+      body && typeof body === 'object' && !Array.isArray(body)
+        ? (body as { message?: unknown; error?: unknown })
+        : null;
+    const message = record?.message ?? record?.error ?? response.statusText;
+    throw new ApiError(response.status, message ? String(message) : 'Request failed');
   }
   return body as T;
 }
 
 export function rowsOf(data: unknown): Record<string, unknown>[] {
-  if (Array.isArray(data)) return data.filter((item) => item && typeof item === 'object') as Record<string, unknown>[];
+  if (Array.isArray(data))
+    return data.filter((item) => item && typeof item === 'object') as Record<string, unknown>[];
   if (data && typeof data === 'object') {
     const record = data as Record<string, unknown>;
     for (const key of ['dataRows', 'list', 'applications', 'nodes', 'userList', 'users']) {
       if (Array.isArray(record[key])) {
-        return (record[key] as unknown[]).filter((item) => item && typeof item === 'object') as Record<string, unknown>[];
+        return (record[key] as unknown[]).filter(
+          (item) => item && typeof item === 'object'
+        ) as Record<string, unknown>[];
       }
     }
   }
@@ -55,9 +75,17 @@ export function rowsOf(data: unknown): Record<string, unknown>[] {
 
 export function namesOf(data: unknown): string[] {
   if (Array.isArray(data)) {
-    return data.map((item) => (typeof item === 'string' ? item : String((item as { name?: string }).name || ''))).filter(Boolean);
+    return data
+      .map((item) =>
+        typeof item === 'string' ? item : String((item as { name?: string }).name || '')
+      )
+      .filter(Boolean);
   }
-  if (data && typeof data === 'object' && Array.isArray((data as { applications?: unknown }).applications)) {
+  if (
+    data &&
+    typeof data === 'object' &&
+    Array.isArray((data as { applications?: unknown }).applications)
+  ) {
     return ((data as { applications: unknown[] }).applications || []).map(String);
   }
   return rowsOf(data)
@@ -67,7 +95,11 @@ export function namesOf(data: unknown): string[] {
 
 export function mediaOrigin() {
   if (typeof window === 'undefined') return '';
-  if (window.location.port === '5080' || window.location.port === '5443' || window.location.port === '') {
+  if (
+    window.location.port === '5080' ||
+    window.location.port === '5443' ||
+    window.location.port === ''
+  ) {
     return window.location.origin;
   }
   const secure = window.location.protocol === 'https:';

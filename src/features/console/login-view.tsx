@@ -3,9 +3,16 @@
 import { Icons } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { api } from '@/lib/api';
-import { hashPassword } from '@/lib/password';
-import { firstApp, hasSystemAccess, isHostedPreview, parseAccessMessage, writeSession } from '@/lib/session';
+import { api, ApiError } from '@/lib/api';
+import {
+  firstApp,
+  hasSystemAccess,
+  isHostedPreview,
+  sessionFromPayload,
+  writeSession,
+  type FirstSignupPayload,
+  type SessionPayload
+} from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -13,28 +20,78 @@ import { toast } from 'sonner';
 import { Field } from './shell';
 import { ThemeSwitch } from './theme-switch';
 
+function loginError(err: unknown, signup = false) {
+  if (err instanceof ApiError) {
+    if (err.status === 400) return err.message || 'Invalid request.';
+    if (err.status === 401) return 'Invalid email or password.';
+    if (err.status === 403)
+      return 'This account is blocked. Try again later or ask an administrator.';
+    if (signup && err.status === 409) return err.message || 'Email already registered.';
+  }
+  return err instanceof Error ? err.message : signup ? 'Sign-up failed.' : 'Sign-in failed.';
+}
+
+type Mode = 'checking' | 'signup' | 'login';
+
 export function LoginView() {
   const router = useRouter();
-  const [firstLogin, setFirstLogin] = useState(false);
+  const [mode, setMode] = useState<Mode>(isHostedPreview() ? 'login' : 'checking');
   const [email, setEmail] = useState('');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
-  const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
 
   useEffect(() => {
-    api<{ success?: boolean }>('/first-login-status')
-      .then((data) => setFirstLogin(Boolean(data?.success)))
-      .catch(() => setFirstLogin(false));
-  }, []);
+    if (isHostedPreview()) return;
+
+    let active = true;
+
+    async function bootstrap() {
+      try {
+        const data = await api<SessionPayload>('/auth/session');
+        if (!active) return;
+        if (data?.authenticated) {
+          const session = sessionFromPayload(data);
+          writeSession(session.email, session.access);
+          router.replace(
+            hasSystemAccess(session.access)
+              ? '/dashboard/'
+              : `/applications/?name=${encodeURIComponent(firstApp(session.access))}`
+          );
+          return;
+        }
+      } catch {
+        // Signed out or the session endpoint is unreachable; setup status decides.
+      }
+
+      try {
+        const status = await api<FirstSignupPayload>('/auth/first-signup');
+        if (!active) return;
+        setMode(status?.first_signup ? 'signup' : 'login');
+      } catch (err) {
+        if (!active) return;
+        setMode('login');
+        setError(loginError(err));
+      }
+    }
+
+    void bootstrap();
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  const signup = mode === 'signup';
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (mode === 'checking') return;
     setError('');
-    setInfo('');
     setBusy(true);
     try {
       if (isHostedPreview()) {
@@ -42,53 +99,67 @@ export function LoginView() {
         router.replace('/dashboard/');
         return;
       }
-      if (firstLogin) {
+      if (signup) {
         if (password !== confirm) {
           const message = 'Passwords do not match.';
           setError(message);
           toast.error(message);
           return;
         }
-        const created = await api<{ success?: boolean }>('/users/initial', {
-          method: 'POST',
-          body: JSON.stringify({ email, password: hashPassword(password) })
-        });
-        if (!created?.success) {
-          const message = 'The first account could not be created.';
+        if (password.length < 8 || password.length > 72) {
+          const message = 'The password must be between 8 and 72 characters.';
           setError(message);
           toast.error(message);
           return;
         }
-        setFirstLogin(false);
-        setInfo('Account created. Sign in with that email.');
-        toast.success('Account created. Sign in with that email.');
+        if (firstName.trim().length < 2 || firstName.trim().length > 50) {
+          const message = 'The first name must be between 2 and 50 characters.';
+          setError(message);
+          toast.error(message);
+          return;
+        }
+        if (lastName.trim().length < 2 || lastName.trim().length > 50) {
+          const message = 'The last name must be between 2 and 50 characters.';
+          setError(message);
+          toast.error(message);
+          return;
+        }
+        const data = await api<SessionPayload>('/auth/initial-signup', {
+          method: 'POST',
+          body: JSON.stringify({
+            email,
+            password,
+            first_name: firstName.trim(),
+            last_name: lastName.trim()
+          })
+        });
+        const session = sessionFromPayload(data, email);
+        writeSession(session.email, session.access);
+        toast.success('Account created.');
+        if (hasSystemAccess(session.access)) router.replace('/dashboard/');
+        else router.replace(`/applications/?name=${encodeURIComponent(firstApp(session.access))}`);
+        return;
+      }
+      const data = await api<SessionPayload>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password })
+      });
+      const session = sessionFromPayload(data, email);
+      writeSession(session.email, session.access);
+      if (hasSystemAccess(session.access)) router.replace('/dashboard/');
+      else router.replace(`/applications/?name=${encodeURIComponent(firstApp(session.access))}`);
+    } catch (err) {
+      if (
+        signup &&
+        err instanceof ApiError &&
+        err.status === 400 &&
+        /no longer available/i.test(err.message)
+      ) {
+        setMode('login');
         setPassword('');
         setConfirm('');
-        return;
       }
-      const blocked = await api<{ success?: boolean }>(`/users/${encodeURIComponent(email)}/blocked`).catch(() => ({ success: false }));
-      if (blocked?.success) {
-        const message = 'This account is blocked. Try again later or ask an administrator.';
-        setError(message);
-        toast.error(message);
-        return;
-      }
-      const data = await api<{ success?: boolean; message?: string }>('/users/authenticate', {
-        method: 'POST',
-        body: JSON.stringify({ email, password: hashPassword(password) })
-      });
-      if (!data?.success) {
-        const message = 'Those credentials were not accepted.';
-        setError(message);
-        toast.error(message);
-        return;
-      }
-      const access = parseAccessMessage(String(data.message || ''));
-      writeSession(email, access);
-      if (hasSystemAccess(access)) router.replace('/dashboard/');
-      else router.replace(`/applications/?name=${encodeURIComponent(firstApp(access))}`);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Sign-in failed.';
+      const message = loginError(err, signup);
       setError(message);
       toast.error(message);
     } finally {
@@ -96,29 +167,89 @@ export function LoginView() {
     }
   }
 
+  if (mode === 'checking') {
+    return (
+      <div className='flex min-h-screen items-center justify-center px-4 py-10'>
+        <div className='border-border bg-card/90 flex w-full max-w-md items-center gap-2 rounded-lg border px-6 py-8 text-sm'>
+          <Icons.spinner className='animate-spin' />
+          Checking server status…
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className='flex min-h-screen items-center justify-center px-4 py-10'>
-      <form onSubmit={submit} className='border-border bg-card/90 w-full max-w-md overflow-hidden rounded-lg border shadow-[0_24px_50px_-28px_oklch(0.2_0.04_250/0.55)]'>
+      <form
+        onSubmit={submit}
+        className='border-border bg-card/90 w-full max-w-md overflow-hidden rounded-lg border shadow-[0_24px_50px_-28px_oklch(0.2_0.04_250/0.55)]'
+      >
         <div className='h-1 bg-[linear-gradient(90deg,var(--primary),oklch(0.83_0.165_78))]' />
         <div className='p-6 md:p-8'>
           <div className='flex items-start justify-between gap-4'>
-            <img src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/vasl-logo.png`} alt='Vasl' className='vasl-wordmark h-14 w-auto' />
+            <img
+              src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/vasl-logo.png`}
+              alt='Vasl'
+              className='vasl-wordmark h-14 w-auto'
+            />
             <ThemeSwitch />
           </div>
-          <p className='vasl-kicker mt-6'>{firstLogin ? 'Setup' : 'Console'}</p>
-          <h1 className={cn('font-[family-name:var(--font-display)] mt-2 leading-[0.95] font-bold tracking-normal uppercase', firstLogin ? 'text-3xl' : 'text-4xl')}>
-            {firstLogin ? 'Create the first account' : 'Sign in'}
+          <p className='vasl-kicker mt-6'>{signup ? 'Setup' : 'Console'}</p>
+          <h1
+            className={cn(
+              'font-[family-name:var(--font-display)] mt-2 leading-[0.95] font-bold tracking-normal uppercase',
+              signup ? 'text-3xl' : 'text-4xl'
+            )}
+          >
+            {signup ? 'Create the first account' : 'Sign in'}
           </h1>
           <p className='text-muted-foreground mt-3 text-sm leading-6'>
-            {firstLogin
+            {signup
               ? 'This server has no operator yet. The account you create here administers the machine.'
               : isHostedPreview()
                 ? 'Any email and password opens this preview.'
                 : 'Use the operator account for this media server.'}
           </p>
           <div className='mt-6 flex flex-col gap-4'>
+            {signup ? (
+              <div className='grid gap-4 sm:grid-cols-2'>
+                <Field label='First name'>
+                  <Input
+                    className='h-9'
+                    required
+                    minLength={2}
+                    maxLength={50}
+                    value={firstName}
+                    onChange={(event) => setFirstName(event.target.value)}
+                    autoComplete='given-name'
+                    disabled={busy}
+                  />
+                </Field>
+                <Field label='Last name'>
+                  <Input
+                    className='h-9'
+                    required
+                    minLength={2}
+                    maxLength={50}
+                    value={lastName}
+                    onChange={(event) => setLastName(event.target.value)}
+                    autoComplete='family-name'
+                    disabled={busy}
+                  />
+                </Field>
+              </div>
+            ) : null}
             <Field label='Email'>
-              <Input className='h-9' type={isHostedPreview() ? 'text' : 'email'} required autoFocus value={email} onChange={(event) => setEmail(event.target.value)} autoComplete='username' disabled={busy} />
+              <Input
+                className='h-9'
+                type={isHostedPreview() ? 'text' : 'email'}
+                required
+                autoFocus
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                autoComplete='username'
+                disabled={busy}
+              />
             </Field>
             <PasswordField
               label='Password'
@@ -126,10 +257,12 @@ export function LoginView() {
               onChange={setPassword}
               visible={showPassword}
               onToggle={() => setShowPassword((value) => !value)}
-              autoComplete={firstLogin ? 'new-password' : 'current-password'}
+              autoComplete={signup ? 'new-password' : 'current-password'}
               disabled={busy}
+              minLength={8}
+              maxLength={72}
             />
-            {firstLogin ? (
+            {signup ? (
               <PasswordField
                 label='Confirm password'
                 value={confirm}
@@ -138,6 +271,8 @@ export function LoginView() {
                 onToggle={() => setShowConfirm((value) => !value)}
                 autoComplete='new-password'
                 disabled={busy}
+                minLength={8}
+                maxLength={72}
               />
             ) : null}
           </div>
@@ -147,15 +282,15 @@ export function LoginView() {
               <span>{error}</span>
             </p>
           ) : null}
-          {info ? (
-            <p className='border-primary/40 bg-primary/10 text-primary mt-4 flex items-start gap-2 rounded-md border px-3 py-2 text-sm'>
-              <Icons.circleCheck className='mt-0.5 size-4 shrink-0' />
-              <span>{info}</span>
-            </p>
-          ) : null}
           <Button type='submit' className='mt-6 h-9 w-full' disabled={busy}>
-            {busy ? <Icons.spinner className='animate-spin' /> : firstLogin ? <Icons.add /> : <Icons.login />}
-            {busy ? 'Working…' : firstLogin ? 'Create account' : 'Sign in'}
+            {busy ? (
+              <Icons.spinner className='animate-spin' />
+            ) : signup ? (
+              <Icons.add />
+            ) : (
+              <Icons.login />
+            )}
+            {busy ? 'Working…' : signup ? 'Create account' : 'Sign in'}
           </Button>
         </div>
       </form>
@@ -170,7 +305,9 @@ function PasswordField({
   visible,
   onToggle,
   autoComplete,
-  disabled
+  disabled,
+  minLength,
+  maxLength
 }: {
   label: string;
   value: string;
@@ -179,6 +316,8 @@ function PasswordField({
   onToggle: () => void;
   autoComplete: string;
   disabled: boolean;
+  minLength?: number;
+  maxLength?: number;
 }) {
   return (
     <Field label={label}>
@@ -191,6 +330,8 @@ function PasswordField({
           onChange={(event) => onChange(event.target.value)}
           autoComplete={autoComplete}
           disabled={disabled}
+          minLength={minLength}
+          maxLength={maxLength}
         />
         <button
           type='button'

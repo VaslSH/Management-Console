@@ -8,11 +8,30 @@ export type Session = {
   access: AccessMap;
 };
 
-export function isSystemScope(scope: string | null | undefined) {
+export type FirstSignupPayload = {
+  first_signup?: boolean;
+};
+
+export type SessionPayload = {
+  authenticated?: boolean;
+  user?: {
+    id?: number;
+    email?: string;
+    firstName?: string;
+    lastName?: string;
+    apps?: string[];
+  };
+  email?: string;
+  access?: unknown;
+  scope?: unknown;
+  message?: string;
+};
+
+function isSystemScope(scope: string | null | undefined) {
   return scope == null || scope === '' || scope === 'null' || scope === 'system';
 }
 
-export function parseAccessMessage(message: string): AccessMap {
+function parseAccessMessage(message: string): AccessMap {
   if (!message) return {};
   if (message.trim().startsWith('{')) {
     const parsed = JSON.parse(message) as AccessMap;
@@ -26,12 +45,45 @@ export function parseAccessMessage(message: string): AccessMap {
   return isSystemScope(message) ? { system: '' } : { [message]: '' };
 }
 
+function normalizeAccess(value: unknown): AccessMap {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as AccessMap;
+  if (typeof value === 'string') return parseAccessMessage(value);
+  return {};
+}
+
+function accessFromApps(apps: unknown): AccessMap {
+  if (!Array.isArray(apps)) return {};
+  const access: AccessMap = {};
+  for (const app of apps) {
+    if (typeof app === 'string' && app) access[app] = '';
+  }
+  return access;
+}
+
+export function sessionFromPayload(
+  payload: SessionPayload | null | undefined,
+  fallbackEmail = ''
+): Session {
+  const access = normalizeAccess(payload?.access ?? payload?.scope);
+  const hasApps = Array.isArray(payload?.user?.apps);
+  const apps = accessFromApps(payload?.user?.apps);
+  const email = String(payload?.user?.email || payload?.email || fallbackEmail || '');
+  const resolved = Object.keys(access).length
+    ? access
+    : hasApps
+      ? apps
+      : normalizeAccess(payload?.message);
+  return { email, access: resolved };
+}
+
 export function readSession(): Session | null {
   if (typeof window === 'undefined') return null;
-  if (localStorage.getItem('authenticated') !== 'true') return null;
+  const raw = localStorage.getItem(ACCESS_KEY);
+  if (raw == null) return null;
   let access: AccessMap = {};
   try {
-    access = JSON.parse(localStorage.getItem(ACCESS_KEY) || '{}') as AccessMap;
+    const parsed = JSON.parse(raw) as unknown;
+    access = normalizeAccess(parsed);
   } catch {
     access = {};
   }
@@ -42,15 +94,14 @@ export function readSession(): Session | null {
 }
 
 export function writeSession(email: string, access: AccessMap) {
-  localStorage.setItem('authenticated', 'true');
   localStorage.setItem(EMAIL_KEY, email);
   localStorage.setItem(ACCESS_KEY, JSON.stringify(access));
 }
 
 export function clearSession() {
-  localStorage.removeItem('authenticated');
   localStorage.removeItem(EMAIL_KEY);
   localStorage.removeItem(ACCESS_KEY);
+  localStorage.removeItem('authenticated');
 }
 
 export function isHostedPreview() {

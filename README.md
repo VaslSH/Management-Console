@@ -1,6 +1,6 @@
 # Vasl Console
 
-Management console for Vasl Media Server. It signs in against the media server REST API (`/rest/v2`) and is served as a static export into the media server web root when `BUILD_STATIC=true`.
+Management console for Vasl Media Server. It signs in against the media server REST API (`/api/v1`, auth routes under `/api/v1/auth`) and is served as a static export into the media server web root when `BUILD_STATIC=true`.
 
 ## Run
 
@@ -9,7 +9,7 @@ bun install
 bun run dev
 ```
 
-The dev server proxies `/rest` to `http://127.0.0.1:5080`. A static build is `bun run build`.
+The dev server proxies `/api` to `http://127.0.0.1:5080`. A static build is `bun run build`.
 
 ## Layout
 

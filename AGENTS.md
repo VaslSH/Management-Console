@@ -2,7 +2,7 @@
 
 Vasl Media Server management console. Next.js 16 App Router, React 19, TypeScript, Tailwind CSS v4, shadcn/ui on Base UI.
 
-The console talks to the media server with client fetches to `/rest/v2`. Session state is in `localStorage`. Passwords are MD5-hashed with `spark-md5` before they are sent.
+The console talks to the media server with client fetches to `/api/v1`; auth routes live under `/api/v1/auth`. Session state is in `localStorage`. Login and signup send passwords as entered; password-change requests are MD5-hashed with `spark-md5` before they are sent.
 
 ## Where code lives
 
@@ -14,7 +14,7 @@ src/components/icons.tsx  the only icon import site for console code
 src/components/themes/    Vasl theme provider
 src/lib/api.ts            REST client
 src/lib/session.ts        session and access scope
-src/lib/password.ts       MD5 hash
+src/lib/password.ts       MD5 hash (password change only)
 src/styles/themes/vasl.css
 packages/starter/         archived starter, excluded from tsc and oxlint
 ```
