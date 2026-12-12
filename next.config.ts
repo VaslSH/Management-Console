@@ -29,7 +29,12 @@ const nextConfig: NextConfig = {
       {
         source: '/api/:path*',
         destination: 'http://127.0.0.1:5080/api/:path*'
+      },
+      {
+        source: '/prometheus/:path*',
+        destination: 'http://127.0.0.1:5080/prometheus/:path*'
       }
+
     ];
   }
 };
