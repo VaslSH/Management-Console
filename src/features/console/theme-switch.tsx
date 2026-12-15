@@ -4,15 +4,17 @@ import { Icons } from '@/components/icons';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { useTheme } from 'next-themes';
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
+
+const emptySubscribe = () => () => {};
 
 export function ThemeSwitch() {
   const { resolvedTheme, setTheme } = useTheme();
-  const [ready, setReady] = useState(false);
-
-  useEffect(() => {
-    setReady(true);
-  }, []);
+  const ready = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
 
   const dark = resolvedTheme !== 'light';
 

@@ -47,23 +47,12 @@ const PROMETHEUS_QUERIES: Record<keyof Resources, string> = {
 async function prometheusQuery(query: string): Promise<PrometheusResult> {
   const url = `/prometheus/api/v1/query?query=${encodeURIComponent(query)}`;
 
-  console.log('[PROM] Request:', query);
-
-  const start = performance.now();
-
   try {
     const response = await fetch(url, {
       cache: 'no-store',
       credentials: 'include'
     });
-
-    console.log('[PROM] HTTP:', response.status, query);
-
     const result = (await response.json()) as PrometheusResult;
-
-    console.log('[PROM] Response:', query, result);
-    console.log('[PROM] Duration:', `${(performance.now() - start).toFixed(1)}ms`);
-
     if (!response.ok) {
       throw new Error(result.error || `HTTP ${response.status}`);
     }
@@ -88,15 +77,10 @@ function firstValue(result: PrometheusResult): number | undefined {
   }
 
   const value = Number(raw);
-
-  console.log('[PROM] Parsed value:', value);
-
   return Number.isFinite(value) ? value : undefined;
 }
 
 async function loadPrometheusResources(): Promise<Resources> {
-  console.log('[PROM] Starting all metric queries');
-
   const entries = Object.entries(PROMETHEUS_QUERIES) as [keyof Resources, string][];
 
   const results = await Promise.all(
@@ -104,9 +88,6 @@ async function loadPrometheusResources(): Promise<Resources> {
       try {
         const result = await prometheusQuery(query);
         const value = firstValue(result);
-
-        console.log(`[PROM] ${key}:`, value);
-
         return [key, value] as const;
       } catch (error) {
         console.error(`[PROM] ${key} failed:`, error);
@@ -120,9 +101,6 @@ async function loadPrometheusResources(): Promise<Resources> {
   for (const [key, value] of results) {
     resources[key] = value;
   }
-
-  console.log('[PROM] FINAL METRICS:', resources);
-
   return resources;
 }
 
@@ -166,22 +144,17 @@ export function DashboardView() {
   const [refreshing, setRefreshing] = useState(false);
 
   const loadAll = useCallback(async () => {
-    console.log('[DASHBOARD] Refresh started:', new Date().toISOString());
-
     setRefreshing(true);
 
     try {
       const [prometheusResources, info, ver, licence] = await Promise.all([
         loadPrometheusResources(),
         api<unknown>('/applications-info'),
-        api<Record<string, unknown>>('/version').catch(() => ({})),
-        api<Record<string, unknown>>('/last-licence-status').catch(() => ({}))
+        api<Record<string, unknown>>('/version').catch((): Record<string, unknown> => ({})),
+        api<Record<string, unknown>>('/last-licence-status').catch(
+          (): Record<string, unknown> => ({})
+        )
       ]);
-
-      console.log('[DASHBOARD] Applications:', info);
-      console.log('[DASHBOARD] Version:', ver);
-      console.log('[DASHBOARD] License:', licence);
-
       setResources(prometheusResources);
       setApps(rowsOf(info));
       setVersion(String(ver.versionName || ver.version || ''));
@@ -205,9 +178,6 @@ export function DashboardView() {
         .map((app) => String(app.name || app.appName || ''))
         .filter(Boolean)
         .join(',');
-
-      console.log('[DASHBOARD] Application names:', names);
-
       if (names) {
         const closed = await api<{ success?: boolean }>(
           `/shutdown-proper-status?appNames=${encodeURIComponent(names)}`
@@ -215,8 +185,6 @@ export function DashboardView() {
           console.error('[DASHBOARD] Shutdown check failed:', error);
           return { success: true };
         });
-
-        console.log('[DASHBOARD] Shutdown:', closed);
         setShutdown(closed.success === false);
       } else {
         setShutdown(false);
@@ -224,30 +192,24 @@ export function DashboardView() {
 
       setLastUpdated(new Date().toLocaleTimeString());
       setError('');
-
-      console.log('[DASHBOARD] State updates submitted:', prometheusResources);
     } catch (err) {
       console.error('[DASHBOARD] REFRESH FAILED:', err);
 
       setError(err instanceof Error ? err.message : 'The server did not return system status.');
     } finally {
       setRefreshing(false);
-      console.log('[DASHBOARD] Refresh finished');
     }
   }, []);
 
   useEffect(() => {
-    console.log('[DASHBOARD] Mounted');
-
+    // oxlint-disable-next-line react/set-state-in-effect -- initial async data load + polling
     void loadAll();
 
     const timer = window.setInterval(() => {
-      console.log('[DASHBOARD] Poll triggered');
       void loadAll();
     }, 8000);
 
     return () => {
-      console.log('[DASHBOARD] Unmounted');
       window.clearInterval(timer);
     };
   }, [loadAll]);

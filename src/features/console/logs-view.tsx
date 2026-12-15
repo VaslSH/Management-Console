@@ -13,21 +13,27 @@ export function LogsView() {
   const scroller = useRef<HTMLPreElement>(null);
   const follow = useRef(true);
 
+  function switchKind(next: 'server' | 'error') {
+    setKind(next);
+    setText('');
+    setOffset(-1);
+    follow.current = true;
+  }
+
   useEffect(() => {
     let current = -1;
     let stopped = false;
     let pulling = false;
-    follow.current = true;
-    setText('');
-    setOffset(-1);
 
     async function pull() {
       if (pulling || stopped) return;
       pulling = true;
       try {
-        const data = await api<{ logContent?: string; logFileSize?: number; logContentSize?: number }>(
-          `/log-file/${current}/10000/?logType=${kind}`
-        );
+        const data = await api<{
+          logContent?: string;
+          logFileSize?: number;
+          logContentSize?: number;
+        }>(`/log-file/${current}/10000/?logType=${kind}`);
         if (stopped) return;
         if (data.logContent) setText((value) => value + data.logContent);
         if (current === -1 && data.logFileSize && data.logFileSize > 0) current = data.logFileSize;
@@ -52,6 +58,7 @@ export function LogsView() {
     const node = scroller.current;
     if (!node || !follow.current) return;
     node.scrollTop = node.scrollHeight;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- intentional: scroll on text change
   }, [text]);
 
   return (
@@ -61,10 +68,16 @@ export function LogsView() {
         title='Logs'
         action={
           <div className='flex gap-2'>
-            <Button variant={kind === 'server' ? 'default' : 'outline'} onClick={() => setKind('server')}>
+            <Button
+              variant={kind === 'server' ? 'default' : 'outline'}
+              onClick={() => switchKind('server')}
+            >
               <Icons.server /> Server
             </Button>
-            <Button variant={kind === 'error' ? 'default' : 'outline'} onClick={() => setKind('error')}>
+            <Button
+              variant={kind === 'error' ? 'default' : 'outline'}
+              onClick={() => switchKind('error')}
+            >
               <Icons.warning /> Errors
             </Button>
           </div>

@@ -1,6 +1,7 @@
 'use client';
 
 import { Icons, type Icon } from '@/components/icons';
+import Image from 'next/image';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import Link from 'next/link';
@@ -32,11 +33,13 @@ const links: { href: string; label: string; system: boolean; icon: Icon }[] = [
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [session, setSession] = useState<Session | null>(() => readSession());
+  const [session, setSession] = useState<Session | null>(null);
   const [cluster, setCluster] = useState(false);
 
   useEffect(() => {
     const current = readSession();
+    // oxlint-disable-next-line react/set-state-in-effect -- hydrate localStorage session after mount
+    if (current) setSession(current);
 
     async function bootstrap() {
       if (isHostedPreview()) {
@@ -104,10 +107,13 @@ export function Shell({ children }: { children: React.ReactNode }) {
       <header className='border-border bg-background/80 sticky top-0 z-30 border-b backdrop-blur-md'>
         <div className='flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 md:px-8'>
           <Link href={system ? '/dashboard/' : '/applications/'} className='shrink-0'>
-            <img
+            <Image
               src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/vasl-logo.png`}
               alt='Vasl'
+              width={180}
+              height={40}
               className='vasl-wordmark h-10 w-auto'
+              style={{ width: 'auto' }}
             />
           </Link>
           <nav className='flex min-w-0 flex-1 flex-wrap items-center gap-1'>

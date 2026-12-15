@@ -39,11 +39,21 @@ export async function api<T = Json>(path: string, init: RequestInit = {}): Promi
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetch(`/api/v1${path}`, {
-    ...init,
-    headers,
-    credentials: 'include'
-  });
+  const url = `/api/v1${path}`;
+  const method = init.method || 'GET';
+  console.log('[api] request', { method, url, credentials: 'include' });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      headers,
+      credentials: 'include'
+    });
+  } catch (err) {
+    console.error('[api] network error (fetch failed)', { method, url, error: err });
+    throw err;
+  }
+  console.log('[api] response', { method, url, status: response.status, ok: response.ok });
   const body = await parseBody(response);
   if (!response.ok) {
     handleAuthExpiry(path, response.status);
@@ -52,7 +62,11 @@ export async function api<T = Json>(path: string, init: RequestInit = {}): Promi
         ? (body as { message?: unknown; error?: unknown })
         : null;
     const message = record?.message ?? record?.error ?? response.statusText;
+    console.error('[api] error response body', { url, status: response.status, body });
     throw new ApiError(response.status, message ? String(message) : 'Request failed');
+  }
+  if (path.startsWith('/applications/settings/')) {
+    console.log('[api] applications settings response body', { url, body });
   }
   return body as T;
 }

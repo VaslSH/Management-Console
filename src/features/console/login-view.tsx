@@ -1,6 +1,7 @@
 'use client';
 
 import { Icons } from '@/components/icons';
+import Image from 'next/image';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api, ApiError } from '@/lib/api';
@@ -15,7 +16,7 @@ import {
 } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type SyntheticEvent } from 'react';
 import { toast } from 'sonner';
 import { Field } from './shell';
 import { ThemeSwitch } from './theme-switch';
@@ -88,7 +89,7 @@ export function LoginView() {
 
   const signup = mode === 'signup';
 
-  async function submit(event: React.FormEvent) {
+  async function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     if (mode === 'checking') return;
     setError('');
@@ -187,10 +188,13 @@ export function LoginView() {
         <div className='h-1 bg-[linear-gradient(90deg,var(--primary),oklch(0.83_0.165_78))]' />
         <div className='p-6 md:p-8'>
           <div className='flex items-start justify-between gap-4'>
-            <img
+            <Image
               src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/vasl-logo.png`}
               alt='Vasl'
+              width={252}
+              height={56}
               className='vasl-wordmark h-14 w-auto'
+              style={{ width: 'auto' }}
             />
             <ThemeSwitch />
           </div>
