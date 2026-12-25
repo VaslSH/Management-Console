@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import { clearSession, hasSystemAccess, isHostedPreview, readSession, type Session } from '@/lib/session';
 import { toast } from 'sonner';
+import { ConfirmHost } from './confirm';
 import { ThemeSwitch } from './theme-switch';
 
 const links: { href: string; label: string; system: boolean; icon: Icon }[] = [
@@ -40,8 +41,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
     async function confirmSession() {
       try {
-        const status = await api<{ success?: boolean }>('/authentication-status');
-        if (status && status.success === false) {
+        const status = await api<{ authenticated?: boolean }>('/auth/session');
+        if (!status?.authenticated) {
           clearSession();
           router.replace('/login/');
         }
@@ -70,7 +71,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   async function logout() {
     try {
-      await api('/users/logout', { method: 'DELETE' });
+      await api('/auth/logout', { method: 'POST' });
       toast.success('Signed out.');
     } catch {
       toast.success('Signed out.');
@@ -118,6 +119,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
       <main className='min-w-0 px-4 py-6 md:px-8 md:py-8'>{children}</main>
+      <ConfirmHost />
     </div>
   );
 }

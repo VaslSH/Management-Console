@@ -8,6 +8,7 @@ import { api, namesOf } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
+import { confirmAction } from './confirm';
 import { act } from './feedback';
 import { Field, PageTitle } from './shell';
 import { StreamsView } from './streams-view';
@@ -75,7 +76,10 @@ function ApplicationsBody() {
   }
 
   async function remove(app: string) {
-    if (!window.confirm(`Delete ${app}?`)) return;
+    if (!(await confirmAction({
+      title: 'Delete application',
+      description: `Delete ${app}? Streams and settings for this application will be removed.`
+    }))) return;
     const outcome = await act(
       () => api(`/applications/${encodeURIComponent(app)}`, { method: 'DELETE' }),
       { ok: `${app} deleted.`, fail: `${app} was not deleted.` }

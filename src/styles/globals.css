@@ -679,3 +679,10 @@
     -webkit-text-fill-color: currentColor;
   }
 }
+
+[data-sonner-toaster] [data-sonner-toast] [data-close-button] {
+  left: auto !important;
+  right: 0.5rem !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+}

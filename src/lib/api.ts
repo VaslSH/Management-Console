@@ -9,6 +9,21 @@ export class ApiError extends Error {
 
 type Json = Record<string, unknown> | unknown[] | string | number | boolean | null;
 
+function apiErrorMessage(body: Json, fallback: string) {
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    const record = body as { message?: unknown; error?: unknown; errors?: unknown };
+    if (record.message) return String(record.message);
+    if (record.error) return String(record.error);
+    if (record.errors && typeof record.errors === 'object' && !Array.isArray(record.errors)) {
+      const details = Object.values(record.errors as Record<string, unknown>)
+        .map((value) => String(value || '').trim())
+        .filter(Boolean);
+      if (details.length) return details.join(' ');
+    }
+  }
+  return fallback || 'Request failed';
+}
+
 async function parseBody(response: Response): Promise<Json> {
   const text = await response.text();
   if (!text) return null;
@@ -24,18 +39,14 @@ export async function api<T = Json>(path: string, init: RequestInit = {}): Promi
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetch(`/rest/v2${path}`, {
+  const response = await fetch(`/api/v1${path}`, {
     ...init,
     headers,
     credentials: 'include'
   });
   const body = await parseBody(response);
   if (!response.ok) {
-    const message =
-      body && typeof body === 'object' && !Array.isArray(body) && 'message' in body
-        ? String((body as { message?: unknown }).message)
-        : response.statusText;
-    throw new ApiError(response.status, message || 'Request failed');
+    throw new ApiError(response.status, apiErrorMessage(body, response.statusText));
   }
   return body as T;
 }
@@ -75,5 +86,6 @@ export function mediaOrigin() {
 }
 
 export function appRequest(appName: string, endpoint: string) {
-  return `/request?_path=${appName}/rest/v2/${endpoint}`;
+  const path = endpoint.replace(/^\//, '');
+  return `/applications/${encodeURIComponent(appName)}/${path}`;
 }

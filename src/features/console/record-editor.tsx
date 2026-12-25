@@ -4,7 +4,8 @@ import { Icons } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
-import { useState } from 'react';
+import { Switch } from '@/components/ui/switch';
+import { useId, useState } from 'react';
 import { Notice, Panel } from './shell';
 
 type Value = string | number | boolean | null | Record<string, unknown> | unknown[];
@@ -12,7 +13,10 @@ type Value = string | number | boolean | null | Record<string, unknown> | unknow
 export interface SettingGroup {
   title: string;
   keys: string[];
+  fields?: Record<string, string[]>;
 }
+
+const hiddenSettingKeys = new Set(['createdAt', 'updatedAt']);
 
 function isPlain(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -58,7 +62,29 @@ const settingLabels: Record<string, string> = {
   listenerHookURL: 'Webhook URL',
   acceptOnlyStreamsInDataStore: 'Only streams created here',
   serverName: 'Server name',
-  logLevel: 'Log level'
+  logLevel: 'Log level',
+  versionName: 'Version',
+  versionType: 'Release type',
+  buildNumber: 'Build',
+  webRtc: 'WebRTC',
+  h264: 'H264',
+  h265: 'H265',
+  VP8: 'VP8',
+  VP9: 'VP9',
+  AV1: 'AV1',
+  recordingEnabled: 'Enabled',
+  Enabled: 'Enabled',
+  transcodeEnabled: 'Transcoding',
+  lazyTranscoding: 'Lazy transcoding',
+  listSize: 'Playlist length',
+  time: 'Segment length',
+  playListType: 'Playlist type',
+  deleteFilesOnEnded: 'Delete files when the stream ends',
+  llHlsEnabled: 'Low latency HLS',
+  llDashEnabled: 'Low latency DASH',
+  mp4Enabled: 'MP4 recording',
+  webMEnabled: 'WebM recording',
+  frameRate: 'Frame rate'
 };
 
 const ladderPresets = [
@@ -115,7 +141,7 @@ function EncoderLadder({
   }
 
   return (
-    <div className='flex flex-col gap-3 md:col-span-2'>
+    <div className='flex flex-col gap-3'>
       {rows.length === 0 ? (
         <Notice tone='info'>
           {both
@@ -196,6 +222,8 @@ function labelFor(key: string) {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
+const fieldRowClass = 'grid grid-cols-1 items-center gap-1.5 text-sm sm:grid-cols-[minmax(0,1fr)_10rem] sm:gap-x-4';
+
 function FieldControl({
   name,
   value,
@@ -205,21 +233,24 @@ function FieldControl({
   value: unknown;
   onChange: (next: Value) => void;
 }) {
+  const id = useId();
   const label = labelFor(name);
   if (typeof value === 'boolean') {
     return (
-      <label className='border-border flex items-center justify-between gap-3 rounded-md border px-3 py-2.5 text-sm'>
-        <span>{label}</span>
-        <input type='checkbox' checked={value} onChange={(event) => onChange(event.target.checked)} />
-      </label>
+      <div className={fieldRowClass}>
+        <label htmlFor={id}>{label}</label>
+        <div className='flex sm:justify-end'>
+          <Switch id={id} checked={value} onCheckedChange={(checked) => onChange(checked)} />
+        </div>
+      </div>
     );
   }
   if (typeof value === 'number') {
     return (
-      <label className='flex flex-col gap-1.5 text-sm'>
-        <span className='text-muted-foreground'>{label}</span>
-        <Input type='number' value={value} onChange={(event) => onChange(Number(event.target.value))} />
-      </label>
+      <div className={fieldRowClass}>
+        <label htmlFor={id}>{label}</label>
+        <Input id={id} name={name} type='number' value={value} onChange={(event) => onChange(Number(event.target.value))} />
+      </div>
     );
   }
   if (name === 'logLevel' && (typeof value === 'string' || value == null)) {
@@ -227,28 +258,30 @@ function FieldControl({
     const options = ['INFO', 'WARN', 'ERROR', 'OFF'];
     if (!options.includes(current)) options.unshift(current);
     return (
-      <label className='flex flex-col gap-1.5 text-sm'>
-        <span className='text-muted-foreground'>{label}</span>
-        <select className='border-input h-8 rounded-lg border bg-transparent px-2 text-sm' value={current} onChange={(event) => onChange(event.target.value)}>
+      <div className={fieldRowClass}>
+        <label htmlFor={id}>{label}</label>
+        <select id={id} name={name} className='border-input h-8 w-full rounded-lg border bg-transparent px-2 text-sm' value={current} onChange={(event) => onChange(event.target.value)}>
           {options.map((option) => (
             <option key={option} value={option}>{option}</option>
           ))}
         </select>
-      </label>
+      </div>
     );
   }
   if (typeof value === 'string' || value == null) {
     return (
-      <label className='flex flex-col gap-1.5 text-sm'>
-        <span className='text-muted-foreground'>{label}</span>
-        <Input value={value ?? ''} onChange={(event) => onChange(event.target.value)} />
-      </label>
+      <div className={fieldRowClass}>
+        <label htmlFor={id}>{label}</label>
+        <Input id={id} name={name} value={value ?? ''} onChange={(event) => onChange(event.target.value)} />
+      </div>
     );
   }
   return (
-    <label className='flex flex-col gap-1 text-sm md:col-span-2'>
-      <span className='text-muted-foreground'>{labelFor(name)}</span>
+    <div className='flex flex-col gap-1.5 text-sm'>
+      <label htmlFor={id}>{labelFor(name)}</label>
       <textarea
+        id={id}
+        name={name}
         className='border-input bg-transparent min-h-24 rounded-lg border px-2.5 py-2 font-mono text-xs'
         value={JSON.stringify(value, null, 2)}
         onChange={(event) => {
@@ -259,40 +292,111 @@ function FieldControl({
           }
         }}
       />
-    </label>
+    </div>
   );
 }
 
 export const serverSettingGroups: SettingGroup[] = [
-  { title: 'Server', keys: ['serverName', 'logLevel'] }
+  { title: 'Server', keys: ['serverName', 'logLevel', 'versionName', 'versionType', 'buildNumber'] }
 ];
 
 export const appSettingGroups: SettingGroup[] = [
-  { title: 'WebRTC codecs', keys: ['webRTCEnabled', 'webRTCFrameRate', 'h264Enabled', 'h265Enabled', 'vp8Enabled', 'vp9Enabled', 'av1Enabled'] },
-  { title: 'Adaptive streaming', keys: ['encoderSettings'] },
-  { title: 'HLS', keys: ['hlsMuxingEnabled', 'hlsListSize', 'hlsTime', 'hlsPlayListType', 'deleteHLSFilesOnEnded', 'lLHLSEnabled'] },
-  { title: 'DASH', keys: ['dashMuxingEnabled', 'dashSegmentDuration', 'dashFragmentDuration', 'deleteDASHFilesOnEnded', 'lLDashEnabled'] },
-  { title: 'Data channel', keys: ['dataChannelEnabled', 'dataChannelPlayerDistribution'] },
-  { title: 'Recording and S3', keys: ['mp4MuxingEnabled', 'webMMuxingEnabled', 'addDateTimeToMp4FileName', 'vodFolder', 's3RecordingEnabled', 's3AccessKey', 's3SecretKey', 's3BucketName', 's3RegionName', 's3Endpoint'] },
-  { title: 'Tokens and hooks', keys: ['publishTokenControlEnabled', 'playTokenControlEnabled', 'playJwtControlEnabled', 'publishJwtControlEnabled', 'jwtStreamSecretKey', 'listenerHookURL', 'acceptOnlyStreamsInDataStore'] }
+  { title: 'WebRTC', keys: ['webRtc'], fields: { webRtc: ['enabled', 'frameRate'] } },
+  { title: 'Data channel', keys: ['dataChannel'], fields: { dataChannel: ['enabled', 'playerDistribution'] } },
+  {
+    title: 'Transcoder',
+    keys: ['transcoder', 'h264', 'h265', 'VP8', 'VP9', 'AV1'],
+    fields: {
+      transcoder: ['transcodeEnabled', 'lazyTranscoding'],
+      h264: ['Enabled'],
+      h265: ['Enabled'],
+      VP8: ['Enabled'],
+      VP9: ['Enabled'],
+      AV1: ['Enabled']
+    }
+  },
+  { title: 'HLS', keys: ['hls'], fields: { hls: ['recordingEnabled', 'listSize', 'time', 'playListType', 'deleteFilesOnEnded', 'llHlsEnabled'] } },
+  { title: 'DASH', keys: ['dash'], fields: { dash: ['enabled', 'segmentDuration', 'fragmentDuration', 'deleteFilesOnEnded', 'llDashEnabled'] } },
+  { title: 'Recording', keys: ['recording'], fields: { recording: ['mp4Enabled', 'webMEnabled', 'addDateTimeToMp4FileName'] } },
+  { title: 'S3', keys: ['s3'], fields: { s3: ['recordingEnabled', 'accessKey', 'secretKey', 'bucketName', 'regionName', 'endpoint'] } },
+  {
+    title: 'Security',
+    keys: ['security'],
+    fields: { security: ['publishTokenControlEnabled', 'playTokenControlEnabled', 'publishJwtControlEnabled', 'playJwtControlEnabled', 'jwtStreamSecretKey'] }
+  },
+  { title: 'Webhooks', keys: ['webhook'], fields: { webhook: ['listenerHookURL'] } },
+  { title: 'Stream control', keys: ['streamControl'], fields: { streamControl: ['acceptOnlyStreamsInDataStore'] } }
 ];
+
+function filterRecord(record: Record<string, unknown>, keys: string[] | undefined, mode: 'only' | 'except') {
+  if (!keys) return mode === 'only' ? record : {};
+  if (mode === 'only') {
+    return Object.fromEntries(keys.filter((key) => key in record).map((key) => [key, record[key]]));
+  }
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !keys.includes(key)));
+}
+
+function writePath(source: Record<string, unknown>, path: string[], next: Value): Record<string, unknown> {
+  if (path.length === 0) return source;
+  const [head, ...rest] = path;
+  if (rest.length === 0) return { ...source, [head]: next };
+  const child = isPlain(source[head]) ? source[head] : {};
+  return { ...source, [head]: writePath(child, rest, next) };
+}
+
+function SettingFields({
+  record,
+  path,
+  codecs,
+  onChange
+}: {
+  record: Record<string, unknown>;
+  path: string[];
+  codecs: Record<string, unknown>;
+  onChange: (path: string[], next: Value) => void;
+}) {
+  return (
+    <>
+      {Object.keys(record).map((key) => {
+        const value = record[key];
+        const nextPath = [...path, key];
+        if (key === 'encoderSettings') {
+          return <EncoderLadder key={key} value={value} codecs={codecs} onChange={(next) => onChange(nextPath, next)} />;
+        }
+        if (isPlain(value)) {
+          return (
+            <div key={key} className='flex flex-col gap-3'>
+              <h4 className='text-sm font-medium'>{labelFor(key)}</h4>
+              <div className='flex flex-col gap-3.5'>
+                <SettingFields record={value} path={nextPath} codecs={codecs} onChange={onChange} />
+              </div>
+            </div>
+          );
+        }
+        return <FieldControl key={key} name={key} value={value} onChange={(next) => onChange(nextPath, next)} />;
+      })}
+    </>
+  );
+}
 
 export function RecordEditor({
   value,
   onSave,
-  groups
+  groups,
+  canSave = true
 }: {
   value: Record<string, unknown>;
   onSave: (next: Record<string, unknown>) => Promise<void>;
   groups?: SettingGroup[];
+  canSave?: boolean;
 }) {
   const [draft, setDraft] = useState<Record<string, unknown>>(value);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showRest, setShowRest] = useState(false);
 
-  function update(key: string, next: Value) {
-    setDraft((current) => ({ ...current, [key]: next }));
+  function updatePath(path: string[], next: Value) {
+    setDraft((current) => writePath(current, path, next));
   }
 
   async function save() {
@@ -320,51 +424,119 @@ export function RecordEditor({
 
   const claimed = new Set((groups || []).flatMap((group) => group.keys));
   const grouped = (groups || [])
-    .map((group) => ({ title: group.title, keys: group.keys.filter((key) => key in draft) }))
+    .map((group) => ({ ...group, keys: group.keys.filter((key) => key in draft) }))
     .filter((group) => group.keys.length > 0);
   const rest = Object.keys(draft)
-    .filter((key) => !claimed.has(key))
-    .sort();
-  const sections = groups?.length ? grouped : [{ title: 'Settings', keys: rest }];
+    .filter((key) => !claimed.has(key) && !hiddenSettingKeys.has(key))
+    .toSorted();
+  const leftoverGroups = grouped
+    .map((group) => ({
+      ...group,
+      keys: group.keys.filter((key) => {
+        const value = draft[key];
+        if (!isPlain(value) || !group.fields?.[key]) return false;
+        return Object.keys(filterRecord(value, group.fields[key], 'except')).length > 0;
+      })
+    }))
+    .filter((group) => group.keys.length > 0);
+  const sections = grouped.length ? grouped : [{ title: 'Settings', keys: Object.keys(draft).filter((key) => !hiddenSettingKeys.has(key)) }];
+  const showAdvanced = Boolean(grouped.length && (rest.length || leftoverGroups.length));
+
+  function renderKeys(keys: string[], fields?: Record<string, string[]>, mode: 'all' | 'primary' | 'rest' = 'all') {
+    return keys.flatMap((key) => {
+      if (hiddenSettingKeys.has(key)) return [];
+      const value = draft[key];
+      if (key === 'encoderSettings') {
+        return [(
+          <div key={key} className='lg:col-span-2'>
+            <EncoderLadder value={value} codecs={draft} onChange={(next) => updatePath([key], next)} />
+          </div>
+        )];
+      }
+      if (isPlain(value)) {
+        const record = mode === 'primary'
+          ? filterRecord(value, fields?.[key], 'only')
+          : mode === 'rest'
+            ? filterRecord(value, fields?.[key], 'except')
+            : value;
+        if (Object.keys(record).length === 0) return [];
+        if (mode === 'all' && Object.values(record).every((item) => isPlain(item) && Object.keys(item).length === 0)) return [];
+        const onlyKey = Object.keys(record)[0];
+        if (keys.length > 1 && Object.keys(record).length === 1 && typeof record[onlyKey] === 'boolean') {
+          return [<FieldControl key={key} name={key} value={record[onlyKey]} onChange={(next) => updatePath([key, onlyKey], next)} />];
+        }
+        const nested = (
+          <div className='flex flex-col gap-3.5'>
+            <SettingFields record={record} path={[key]} codecs={draft} onChange={updatePath} />
+          </div>
+        );
+        if (keys.length === 1 || key === 'transcoder') return [<div key={key}>{nested}</div>];
+        return [(
+          <div key={key} className='flex flex-col gap-3'>
+            <h4 className='text-sm font-medium'>{labelFor(key)}</h4>
+            {nested}
+          </div>
+        )];
+      }
+      if (mode === 'rest' && fields?.[key]) return [];
+      return [<FieldControl key={key} name={key} value={value} onChange={(next) => updatePath([key], next)} />];
+    });
+  }
+
+  const multiSection = sections.length > 1;
 
   return (
-    <div className='flex flex-col gap-4'>
-      {sections.map((section) => (
-        <Panel key={section.title} className='p-6 md:p-8'>
-          <h3 className='mb-4 text-sm font-medium'>{section.title}</h3>
-          <div className='grid gap-3 md:grid-cols-2'>
-            {section.keys.map((key) => (
-              key === 'encoderSettings' ? (
-                <EncoderLadder key={key} value={draft[key]} codecs={draft} onChange={(next) => update(key, next)} />
-              ) : (
-                <FieldControl key={key} name={key} value={draft[key]} onChange={(next) => update(key, next)} />
-              )
-            ))}
-          </div>
-        </Panel>
-      ))}
-      {groups?.length && rest.length ? (
+    <div className='flex w-full flex-col gap-4'>
+      <div className={multiSection ? 'grid items-start gap-4 lg:grid-cols-2' : 'grid gap-4'}>
+        {sections.map((section) => (
+          <Panel key={section.title} className='p-5'>
+            <h3 className='mb-4 text-sm font-medium'>{section.title}</h3>
+            <div className='flex flex-col gap-3.5'>
+              {renderKeys(section.keys, section.fields, section.fields ? 'primary' : 'all')}
+            </div>
+          </Panel>
+        ))}
+      </div>
+      {showAdvanced ? (
         <Panel className='p-4'>
           <button type='button' className='text-sm font-medium' onClick={() => setShowRest((value) => !value)}>
             {showRest ? <Icons.chevronUp className='mr-1 inline size-4' /> : <Icons.chevronDown className='mr-1 inline size-4' />}
-            {showRest ? 'Hide advanced settings' : `Advanced settings (${rest.length})`}
+            {showRest ? 'Hide advanced settings' : 'Advanced settings'}
           </button>
           {showRest ? (
-            <div className='mt-4 grid gap-3 md:grid-cols-2'>
-              {rest.map((key) => (
-                <FieldControl key={key} name={key} value={draft[key]} onChange={(next) => update(key, next)} />
-              ))}
+            <div className='mt-4 flex flex-col gap-4'>
+              {leftoverGroups.length ? (
+                <div className='grid items-start gap-4 lg:grid-cols-2'>
+                  {leftoverGroups.map((group) => (
+                    <Panel key={group.title} className='p-5'>
+                      <h4 className='mb-4 text-sm font-medium'>{group.title}</h4>
+                      <div className='flex flex-col gap-3.5'>
+                        {renderKeys(group.keys, group.fields, 'rest')}
+                      </div>
+                    </Panel>
+                  ))}
+                </div>
+              ) : null}
+              {rest.length ? (
+                <Panel className='p-5'>
+                  <div className='grid items-start gap-4 lg:grid-cols-2'>
+                    {renderKeys(rest)}
+                  </div>
+                </Panel>
+              ) : null}
             </div>
           ) : null}
         </Panel>
       ) : null}
       {error ? <Notice tone='bad'>{error}</Notice> : null}
-      <div>
-        <Button type='button' onClick={save} disabled={busy}>
-          {busy ? <Icons.spinner className='animate-spin' /> : <Icons.check />}
-          {busy ? 'Saving…' : 'Save settings'}
-        </Button>
-      </div>
+      {canSave ? (
+        <div>
+          <Button type='button' onClick={save} disabled={busy}>
+            {busy ? <Icons.spinner className='animate-spin' /> : <Icons.check />}
+            {busy ? 'Saving…' : 'Save settings'}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

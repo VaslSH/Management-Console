@@ -4,8 +4,7 @@ import { Icons } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
-import { hashPassword } from '@/lib/password';
-import { firstApp, hasSystemAccess, isHostedPreview, parseAccessMessage, writeSession } from '@/lib/session';
+import { accessFromApps, firstApp, hasSystemAccess, isHostedPreview, writeSession } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -13,28 +12,45 @@ import { toast } from 'sonner';
 import { Field } from './shell';
 import { ThemeSwitch } from './theme-switch';
 
+type AuthUser = {
+  email?: string;
+  apps?: string[];
+};
+
+type AuthResponse = {
+  message?: string;
+  user?: AuthUser;
+};
+
 export function LoginView() {
   const router = useRouter();
   const [firstLogin, setFirstLogin] = useState(false);
   const [email, setEmail] = useState('');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
-  const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
 
   useEffect(() => {
-    api<{ success?: boolean }>('/first-login-status')
-      .then((data) => setFirstLogin(Boolean(data?.success)))
+    api<{ first_signup?: boolean }>('/auth/first-signup')
+      .then((data) => setFirstLogin(Boolean(data?.first_signup)))
       .catch(() => setFirstLogin(false));
   }, []);
+
+  function enterConsole(userEmail: string, apps: unknown) {
+    const access = accessFromApps(apps);
+    writeSession(userEmail, access);
+    if (hasSystemAccess(access)) router.replace('/dashboard/');
+    else router.replace(`/applications/?name=${encodeURIComponent(firstApp(access))}`);
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setError('');
-    setInfo('');
     setBusy(true);
     try {
       if (isHostedPreview()) {
@@ -49,44 +65,23 @@ export function LoginView() {
           toast.error(message);
           return;
         }
-        const created = await api<{ success?: boolean }>('/users/initial', {
+        const created = await api<AuthResponse>('/auth/initial-signup', {
           method: 'POST',
-          body: JSON.stringify({ email, password: hashPassword(password) })
+          body: JSON.stringify({
+            email,
+            password,
+            first_name: firstName,
+            last_name: lastName
+          })
         });
-        if (!created?.success) {
-          const message = 'The first account could not be created.';
-          setError(message);
-          toast.error(message);
-          return;
-        }
-        setFirstLogin(false);
-        setInfo('Account created. Sign in with that email.');
-        toast.success('Account created. Sign in with that email.');
-        setPassword('');
-        setConfirm('');
+        enterConsole(created.user?.email || email, created.user?.apps);
         return;
       }
-      const blocked = await api<{ success?: boolean }>(`/users/${encodeURIComponent(email)}/blocked`).catch(() => ({ success: false }));
-      if (blocked?.success) {
-        const message = 'This account is blocked. Try again later or ask an administrator.';
-        setError(message);
-        toast.error(message);
-        return;
-      }
-      const data = await api<{ success?: boolean; message?: string }>('/users/authenticate', {
+      const data = await api<AuthResponse>('/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password: hashPassword(password) })
+        body: JSON.stringify({ email, password })
       });
-      if (!data?.success) {
-        const message = 'Those credentials were not accepted.';
-        setError(message);
-        toast.error(message);
-        return;
-      }
-      const access = parseAccessMessage(String(data.message || ''));
-      writeSession(email, access);
-      if (hasSystemAccess(access)) router.replace('/dashboard/');
-      else router.replace(`/applications/?name=${encodeURIComponent(firstApp(access))}`);
+      enterConsole(data.user?.email || email, data.user?.apps);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Sign-in failed.';
       setError(message);
@@ -117,8 +112,18 @@ export function LoginView() {
                 : 'Use the operator account for this media server.'}
           </p>
           <div className='mt-6 flex flex-col gap-4'>
+            {firstLogin ? (
+              <div className='grid gap-4 sm:grid-cols-2'>
+                <Field label='First name'>
+                  <Input className='h-9' required minLength={2} maxLength={50} autoFocus value={firstName} onChange={(event) => setFirstName(event.target.value)} autoComplete='given-name' disabled={busy} />
+                </Field>
+                <Field label='Last name'>
+                  <Input className='h-9' required minLength={2} maxLength={50} value={lastName} onChange={(event) => setLastName(event.target.value)} autoComplete='family-name' disabled={busy} />
+                </Field>
+              </div>
+            ) : null}
             <Field label='Email'>
-              <Input className='h-9' type={isHostedPreview() ? 'text' : 'email'} required autoFocus value={email} onChange={(event) => setEmail(event.target.value)} autoComplete='username' disabled={busy} />
+              <Input className='h-9' type={isHostedPreview() ? 'text' : 'email'} required autoFocus={!firstLogin} value={email} onChange={(event) => setEmail(event.target.value)} autoComplete='username' disabled={busy} />
             </Field>
             <PasswordField
               label='Password'
@@ -145,12 +150,6 @@ export function LoginView() {
             <p className='border-destructive/40 bg-destructive/10 text-destructive mt-4 flex items-start gap-2 rounded-md border px-3 py-2 text-sm'>
               <Icons.warning className='mt-0.5 size-4 shrink-0' />
               <span>{error}</span>
-            </p>
-          ) : null}
-          {info ? (
-            <p className='border-primary/40 bg-primary/10 text-primary mt-4 flex items-start gap-2 rounded-md border px-3 py-2 text-sm'>
-              <Icons.circleCheck className='mt-0.5 size-4 shrink-0' />
-              <span>{info}</span>
             </p>
           ) : null}
           <Button type='submit' className='mt-6 h-9 w-full' disabled={busy}>
@@ -187,6 +186,8 @@ function PasswordField({
           className='h-9 pr-9'
           type={visible ? 'text' : 'password'}
           required
+          minLength={8}
+          maxLength={72}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           autoComplete={autoComplete}

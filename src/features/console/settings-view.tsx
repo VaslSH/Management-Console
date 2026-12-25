@@ -7,14 +7,16 @@ import { api, namesOf, rowsOf } from '@/lib/api';
 import { hashPassword } from '@/lib/password';
 import { cn } from '@/lib/utils';
 import { useEffect, useState } from 'react';
+import { confirmAction } from './confirm';
 import { act, assertOk } from './feedback';
 import { isRecord, RecordEditor, serverSettingGroups } from './record-editor';
 import { toast } from 'sonner';
 import { Field, PageTitle, Panel } from './shell';
 
 export function SettingsView() {
-  const [tab, setTab] = useState<'license' | 'general' | 'ssl' | 'users'>('license');
+  const [tab, setTab] = useState<'license' | 'general' | 'ssl' | 'users'>('general');
   const [settings, setSettings] = useState<Record<string, unknown> | null>(null);
+  const [serverSettings, setServerSettings] = useState(false);
   const [licenceKey, setLicenceKey] = useState('');
   const [licence, setLicence] = useState<Record<string, unknown> | null>(null);
   const [users, setUsers] = useState<Record<string, unknown>[]>([]);
@@ -48,14 +50,17 @@ export function SettingsView() {
 
   async function load() {
     try {
-      const [server, list, certificate, applications, lastLicence] = await Promise.all([
-        api<Record<string, unknown>>('/server-settings'),
+      const [server, list, certificate, applications, lastLicence, version] = await Promise.all([
+        api<Record<string, unknown>>('/server-settings').catch(() => null),
         api('/user-list').catch(() => []),
         api<Record<string, unknown>>('/ssl-settings/').catch(() => ({})),
         api('/applications').catch(() => []),
-        api<Record<string, unknown>>('/last-licence-status').catch(() => ({}))
+        api<Record<string, unknown>>('/last-licence-status').catch(() => ({})),
+        api<Record<string, unknown>>('/version').catch(() => null)
       ]);
-      setSettings(isRecord(server) ? server : null);
+      const next = isRecord(server) ? server : isRecord(version) ? version : null;
+      setServerSettings(isRecord(server));
+      setSettings(next);
       setLicenceKey(isRecord(server) ? String(server.licenceKey || '') : '');
       setLicence(isRecord(lastLicence) ? lastLicence : null);
       setUsers(rowsOf(list));
@@ -66,7 +71,7 @@ export function SettingsView() {
           type: String(certificate.type || 'CUSTOM_DOMAIN')
         });
       }
-      setError('');
+      setError(next ? '' : 'Settings could not be loaded.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Settings could not be loaded.');
     }
@@ -92,7 +97,7 @@ export function SettingsView() {
         ))}
       </div>
       {error ? <p className='text-destructive mb-3 text-sm'>{error}</p> : null}
-      {tab === 'license' && settings ? (
+      {tab === 'license' && settings && serverSettings ? (
         <LicenseSettings
           settings={settings}
           licenceKey={licenceKey}
@@ -104,7 +109,14 @@ export function SettingsView() {
           }}
         />
       ) : null}
-      {tab === 'general' && settings ? (
+      {tab === 'license' && !serverSettings ? (
+        <div className='mx-auto w-full max-w-3xl'>
+          <Panel className='p-6 md:p-8'>
+            <p className='text-sm'>License settings are not available on this server.</p>
+          </Panel>
+        </div>
+      ) : null}
+      {tab === 'general' && settings && serverSettings ? (
         <div className='mx-auto w-full max-w-3xl'>
           <RecordEditor
             groups={serverSettingGroups}
@@ -115,6 +127,18 @@ export function SettingsView() {
               setSettings(merged);
             }}
           />
+        </div>
+      ) : null}
+      {tab === 'general' && settings && !serverSettings ? (
+        <div className='mx-auto w-full max-w-3xl'>
+          <Panel className='p-6 md:p-8'>
+            <h3 className='mb-4 text-sm font-medium'>Server</h3>
+            <div className='grid gap-3 md:grid-cols-2'>
+              <p className='text-sm'><span className='text-muted-foreground block'>Version</span>{String(settings.versionName || '—')}</p>
+              <p className='text-sm'><span className='text-muted-foreground block'>Release type</span>{String(settings.versionType || '—')}</p>
+              <p className='text-sm'><span className='text-muted-foreground block'>Build</span>{String(settings.buildNumber || '—')}</p>
+            </div>
+          </Panel>
         </div>
       ) : null}
       {tab === 'ssl' ? (
@@ -209,7 +233,10 @@ export function SettingsView() {
                       size='sm'
                       variant='destructive'
                       onClick={async () => {
-                        if (!window.confirm(`Delete ${email}?`)) return;
+                        if (!(await confirmAction({
+                          title: 'Delete user',
+                          description: `Delete ${email}? This account will no longer be able to sign in.`
+                        }))) return;
                         const outcome = await act(
                           () => api(`/users/${encodeURIComponent(email)}`, { method: 'DELETE' }),
                           { ok: `${email} deleted.`, fail: 'The user was not deleted.' }

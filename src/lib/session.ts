@@ -64,3 +64,13 @@ export function hasSystemAccess(access: AccessMap) {
 export function firstApp(access: AccessMap) {
   return Object.keys(access).find((key) => key !== 'system') || '';
 }
+
+export function accessFromApps(apps: unknown): AccessMap {
+  const access: AccessMap = { system: '' };
+  if (!Array.isArray(apps)) return access;
+  for (const app of apps) {
+    const name = String(app || '').trim();
+    if (name) access[name] = '';
+  }
+  return access;
+}

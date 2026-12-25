@@ -27,8 +27,28 @@ const nextConfig: NextConfig = {
     if (process.env.BUILD_STATIC === 'true') return [];
     return [
       {
-        source: '/rest/:path*',
-        destination: 'http://127.0.0.1:5080/rest/:path*'
+        source: '/api/:path*',
+        destination: 'http://127.0.0.1:5080/api/:path*'
+      },
+      {
+        source: '/api/:path*/',
+        destination: 'http://127.0.0.1:5080/api/:path*'
+      },
+      {
+        source: '/metrics',
+        destination: 'http://127.0.0.1:5080/metrics'
+      },
+      {
+        source: '/metrics/',
+        destination: 'http://127.0.0.1:5080/metrics'
+      },
+      {
+        source: '/prometheus/:path*',
+        destination: 'http://127.0.0.1:5080/prometheus/:path*'
+      },
+      {
+        source: '/prometheus/:path*/',
+        destination: 'http://127.0.0.1:5080/prometheus/:path*'
       }
     ];
   }

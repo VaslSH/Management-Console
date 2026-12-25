@@ -17,6 +17,7 @@ import { Icons } from '@/components/icons';
 import { api, appRequest, mediaOrigin, rowsOf } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useCallback, useEffect, useState } from 'react';
+import { confirmAction } from './confirm';
 import { act, assertOk, copyText } from './feedback';
 import { appSettingGroups, isRecord, RecordEditor } from './record-editor';
 import { Empty, Field, Panel } from './shell';
@@ -28,6 +29,21 @@ const selectClass = 'border-input h-8 rounded-lg border bg-transparent px-2 text
 function text(value: unknown) {
   if (value == null || value === '') return '—';
   return String(value);
+}
+
+const codecSettingKeys = ['h264', 'h265', 'VP8', 'VP9', 'AV1'] as const;
+
+function prepareAppSettings(settings: Row) {
+  const next = { ...settings };
+  for (const key of codecSettingKeys) {
+    const codec = next[key];
+    if (!isRecord(codec)) continue;
+    const size = Number(codec.encodingQueueSize);
+    if (!Number.isFinite(size) || size < 1) {
+      next[key] = { ...codec, encodingQueueSize: 150 };
+    }
+  }
+  return next;
 }
 
 function streamTitle(value: unknown) {
@@ -128,6 +144,10 @@ function amount(value: unknown) {
   return Number.isFinite(number) ? number : 0;
 }
 
+function recordingOn(value: unknown) {
+  return value === true || Number(value) === 1;
+}
+
 function streamHealth(row: Row) {
   const status = String(row.status || '');
   if (status === 'preparing') return { label: 'Preparing', tone: 'warn' as const, speed: 0, detail: 'The stream is preparing.' };
@@ -218,22 +238,21 @@ function StreamMenu({
         <DropdownMenuItem onClick={() => copyText(`rtmp://${window.location.hostname}/${appName}/${id}`)}><Icons.copy /> Copy RTMP</DropdownMenuItem>
         <DropdownMenuItem onClick={() => copyText(`<iframe width="560" height="315" src="${origin}/${appName}/play.html?id=${id}" allowfullscreen></iframe>`)}><Icons.code /> Copy embed</DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => act(() => api(appRequest(appName, `broadcasts/${id}/recording/${!row.mp4Enabled}&recordType=mp4`), { method: 'PUT' }), { ok: row.mp4Enabled ? 'MP4 recording stopped.' : 'MP4 recording started.', fail: 'Recording was not changed.' }).then((outcome) => { if (outcome.ok) onChanged(); })}>
-          <Icons.media /> {row.mp4Enabled ? 'Stop MP4' : 'Record MP4'}
+        <DropdownMenuItem onClick={() => act(() => api(appRequest(appName, `broadcasts/${id}/recording/${!recordingOn(row.mp4Enabled)}?recordType=mp4`), { method: 'PUT' }), { ok: recordingOn(row.mp4Enabled) ? 'MP4 recording stopped.' : 'MP4 recording started.', fail: 'Recording was not changed.' }).then((outcome) => { if (outcome.ok) onChanged(); })}>
+          <Icons.media /> {recordingOn(row.mp4Enabled) ? 'Stop MP4' : 'Record MP4'}
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => act(() => api(appRequest(appName, `broadcasts/${id}/recording/${!row.webMEnabled}&recordType=webm`), { method: 'PUT' }), { ok: row.webMEnabled ? 'WebM recording stopped.' : 'WebM recording started.', fail: 'Recording was not changed.' }).then((outcome) => { if (outcome.ok) onChanged(); })}>
-          <Icons.media /> {row.webMEnabled ? 'Stop WebM' : 'Record WebM'}
+        <DropdownMenuItem onClick={() => act(() => api(appRequest(appName, `broadcasts/${id}/recording/${!recordingOn(row.webMEnabled)}?recordType=webm`), { method: 'PUT' }), { ok: recordingOn(row.webMEnabled) ? 'WebM recording stopped.' : 'WebM recording started.', fail: 'Recording was not changed.' }).then((outcome) => { if (outcome.ok) onChanged(); })}>
+          <Icons.media /> {recordingOn(row.webMEnabled) ? 'Stop WebM' : 'Record WebM'}
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => onInspect('Statistics', `broadcasts/${id}/broadcast-statistics`)}><Icons.adjustments /> Statistics</DropdownMenuItem>
         <DropdownMenuItem onClick={() => onInspect('WebRTC clients', `broadcasts/${id}/webrtc-client-stats/0/20`)}><Icons.teams /> WebRTC clients</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => onInspect('Detections', `broadcasts/${id}/detections/0/20`)}><Icons.search /> Detections</DropdownMenuItem>
         {row.type === 'ipCamera' ? (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger><Icons.video /> Camera</DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
-              <DropdownMenuItem onClick={() => onInspect('Camera error', `broadcasts/${row.ipAddr || id}/ip-camera-error`)}>Error</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onInspect('Camera error', `broadcasts/${id}/ip-camera-error`)}>Error</DropdownMenuItem>
               {(['left', 'right', 'up', 'down'] as const).map((direction) => (
-                <DropdownMenuItem key={direction} onClick={() => act(() => api(appRequest(appName, `broadcasts/${id}/ip-camera/move-${direction}`), { method: 'POST', body: '{}' }), { ok: `Camera moved ${direction}.`, fail: 'The camera did not move.' })}>
+                <DropdownMenuItem key={direction} onClick={() => act(() => api(appRequest(appName, `broadcasts/${id}/ip-camera/move`), { method: 'POST', body: '{}' }), { ok: `Camera moved ${direction}.`, fail: 'The camera did not move.' })}>
                   Move {direction}
                 </DropdownMenuItem>
               ))}
@@ -318,29 +337,25 @@ export function StreamsView({ appName }: { appName: string }) {
 
   const origin = mediaOrigin();
 
-  function listPath(kind: 'broadcasts' | 'vods', state: typeof query) {
+  function listPath(state: typeof query) {
     const offset = (state.page - 1) * state.size;
     const search = state.q.trim();
-    return `${kind}/list/${offset}/${state.size}&sort_by=${state.sort}&order_by=${state.order}${search ? `&search=${encodeURIComponent(search)}` : ''}`;
+    return `broadcasts/list/${offset}/${state.size}?sort_by=${encodeURIComponent(state.sort)}&order_by=${encodeURIComponent(state.order)}${search ? `&search=${encodeURIComponent(search)}` : ''}`;
   }
 
   const refresh = useCallback(async () => {
     try {
       const search = query.q.trim();
-      const vodSearch = vodQuery.q.trim();
-      const [live, liveCount, vod, vodCount, appSettings, endpoints] = await Promise.all([
-        api(appRequest(appName, listPath('broadcasts', query))),
+      const [live, liveCount, appSettings] = await Promise.all([
+        api(appRequest(appName, listPath(query))),
         api(appRequest(appName, search ? `broadcasts/count/${encodeURIComponent(search)}` : 'broadcasts/count')).catch(() => null),
-        api(appRequest(appName, listPath('vods', vodQuery))).catch(() => []),
-        api(appRequest(appName, vodSearch ? `vods/count/${encodeURIComponent(vodSearch)}` : 'vods/count')).catch(() => null),
-        api<Row>(`/applications/settings/${appName}`).catch(() => null),
-        api(appRequest(appName, 'broadcasts/social-endpoints/0/20')).catch(() => [])
+        api<Row>(`/applications/settings/${encodeURIComponent(appName)}`).catch(() => null)
       ]);
       setStreams(rowsOf(live));
-      setVods(rowsOf(vod));
-      setTotals({ live: countOf(liveCount), vod: countOf(vodCount) });
-      setSettings((current) => (tab === 'settings' && current ? current : appSettings && isRecord(appSettings) ? appSettings : current));
-      setSocial(rowsOf(endpoints));
+      setVods([]);
+      setTotals({ live: countOf(liveCount), vod: 0 });
+      setSettings((current) => (tab === 'settings' && current ? current : appSettings && isRecord(appSettings) ? prepareAppSettings(appSettings) : current));
+      setSocial([]);
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load this application.');
@@ -362,11 +377,12 @@ export function StreamsView({ appName }: { appName: string }) {
 
   async function play(id: string, protocol: 'webrtc' | 'hls' | 'vod', multitrack: boolean, title = id) {
     let token = '';
-    const needsToken = Boolean(settings?.playTokenControlEnabled || settings?.enableTimeTokenForPlay || settings?.playJwtControlEnabled);
+    const security = isRecord(settings?.security) ? settings.security : settings;
+    const needsToken = Boolean(security?.playTokenControlEnabled || security?.enableTimeTokenForPlay || security?.playJwtControlEnabled);
     if (needsToken && id) {
-      const path = settings?.playJwtControlEnabled ? 'jwt-token' : 'token';
+      const path = security?.playJwtControlEnabled ? 'jwt-token' : 'token';
       const outcome = await act(
-        () => api(appRequest(appName, `broadcasts/${id}/${path}&expireDate=${Date.now() + 3600000}&type=play`)),
+        () => api(appRequest(appName, `broadcasts/${id}/${path}?expireDate=${Date.now() + 3600000}&type=play`)),
         { fail: 'A play token could not be issued.' }
       );
       if (!outcome.ok) return;
@@ -392,9 +408,8 @@ export function StreamsView({ appName }: { appName: string }) {
         .map((streamUrl) => ({ streamUrl, type: 'VoD' }));
       body.playlistLoopEnabled = true;
     }
-    const networks = form.socialNetworks.trim();
     const outcome = await act(
-      () => api(appRequest(appName, `broadcasts/create&autoStart=${form.type === 'ipCamera' || form.type === 'streamSource'}&socialNetworks=${encodeURIComponent(networks)}`), {
+      () => api(appRequest(appName, `broadcasts/create?autoStart=${form.type === 'ipCamera' || form.type === 'streamSource'}`), {
         method: 'POST',
         body: JSON.stringify(body)
       }),
@@ -440,9 +455,8 @@ export function StreamsView({ appName }: { appName: string }) {
         .filter(Boolean)
         .map((streamUrl) => ({ streamUrl, type: 'VoD' }));
     }
-    const networks = editForm.socialNetworks.trim();
     const outcome = await act(
-      () => api(appRequest(appName, `broadcasts/${editForm.streamId}&socialNetworks=${encodeURIComponent(networks)}`), {
+      () => api(appRequest(appName, `broadcasts/${editForm.streamId}`), {
         method: 'PUT',
         body: JSON.stringify(body)
       }),
@@ -454,9 +468,14 @@ export function StreamsView({ appName }: { appName: string }) {
   }
 
   async function removeSelected(kind: 'broadcasts' | 'vods', ids: string[]) {
-    if (!ids.length || !window.confirm(`Delete ${ids.length} item${ids.length === 1 ? '' : 's'}?`)) return;
+    if (!ids.length) return;
+    if (!(await confirmAction({
+      title: ids.length === 1 ? 'Delete stream' : 'Delete streams',
+      description: ids.length === 1 ? 'Delete this stream?' : `Delete ${ids.length} streams?`
+    }))) return;
+    if (kind === 'vods') return;
     const outcome = await act(
-      () => api(appRequest(appName, `${kind}/&ids=${ids.map(encodeURIComponent).join(',')}`), { method: 'DELETE' }),
+      () => api(appRequest(appName, `broadcasts?ids=${ids.map(encodeURIComponent).join(',')}`), { method: 'DELETE' }),
       { ok: ids.length === 1 ? 'Deleted.' : `${ids.length} deleted.`, fail: 'Nothing was deleted.' }
     );
     if (!outcome.ok) return;
@@ -638,7 +657,7 @@ export function StreamsView({ appName }: { appName: string }) {
                 onSubmit={async (event) => {
                   event.preventDefault();
                   await act(
-                    () => api(appRequest(appName, `broadcasts/${editForm.streamId}/endpoint`), { method: 'POST', body: JSON.stringify({ endpointUrl: restream }) }),
+                    () => api(appRequest(appName, `broadcasts/${editForm.streamId}/endpoint`), { method: 'POST', body: JSON.stringify({ rtmpUrl: restream }) }),
                     { ok: 'Restream endpoint added.', fail: 'The endpoint was not added.' }
                   ).then(async (outcome) => {
                     if (!outcome.ok) return;
@@ -665,9 +684,9 @@ export function StreamsView({ appName }: { appName: string }) {
                         size='sm'
                         variant='destructive'
                         onClick={async () => {
-                          const query = serviceId ? `endpointServiceId=${encodeURIComponent(serviceId)}` : `endpointUrl=${encodeURIComponent(url)}`;
+                          const query = `endpointServiceId=${encodeURIComponent(serviceId || url)}`;
                           const outcome = await act(
-                            () => api(appRequest(appName, `broadcasts/${editForm.streamId}/endpoint&${query}`), { method: 'DELETE' }),
+                            () => api(appRequest(appName, `broadcasts/${editForm.streamId}/endpoint?${query}`), { method: 'DELETE' }),
                             { ok: 'Restream endpoint removed.', fail: 'The endpoint was not removed.' }
                           );
                           if (!outcome.ok) return;
@@ -895,8 +914,9 @@ export function StreamsView({ appName }: { appName: string }) {
           groups={appSettingGroups}
           value={settings}
           onSave={async (next) => {
-            assertOk(await api(`/applications/settings/${appName}`, { method: 'POST', body: JSON.stringify(next) }), 'Settings were not saved.');
-            setSettings(next);
+            const payload = prepareAppSettings(next);
+            assertOk(await api(`/applications/settings/${encodeURIComponent(appName)}`, { method: 'POST', body: JSON.stringify(payload) }), 'Settings were not saved.');
+            setSettings(payload);
           }}
         />
       ) : null}
